@@ -1,5 +1,7 @@
 package com.challenger.urlshortener;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -10,7 +12,9 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * STEP 1: everything in one class, data kept in memory.
+ * ✈️ AIRPORT ANALOGY: this class is the PLANE. Each method = one flight (gate).
+ *
+ * Everything in one class, data kept in memory (for now).
  * Later we will split this into Controller -> Service -> Repository -> Postgres.
  *
  * @RestController = @Controller + @ResponseBody
@@ -19,6 +23,8 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @RestController
 public class UrlController {
+
+    private static final Logger log = LoggerFactory.getLogger(UrlController.class);
 
     // code -> long URL.
     // ConcurrentHashMap because Tomcat calls this ONE object from MANY threads at once.
@@ -36,22 +42,7 @@ public class UrlController {
         String code = UUID.randomUUID().toString().substring(0, 6);
         store.put(code, request.url());
 
-        // Prints which Tomcat thread served this request. Watch the logs!
-        System.out.println("shorten handled by thread: " + Thread.currentThread().getName());
-
-        // STEP 2 (learning only): print "who called me?" — the call stack, bottom = first caller.
-        // We skip noisy frames so only the important hops are shown.
-        System.out.println("---- call stack (read bottom -> top) ----");
-        for (StackTraceElement frame : new Exception().getStackTrace()) {
-            String c = frame.getClassName();
-            if (c.contains("Tomcat") || c.contains("coyote") || c.contains("Filter")
-                    || c.contains("DispatcherServlet") || c.contains("FrameworkServlet")
-                    || c.contains("HandlerAdapter") || c.contains("InvocableHandlerMethod")
-                    || c.contains("UrlController")) {
-                System.out.println("  " + c + "." + frame.getMethodName());
-            }
-        }
-
+        log.info("✈️ [Plane]            flying! saved {} -> {}", code, request.url());
         return new ShortenResponse(code, "http://localhost:8080/" + code);
     }
 
@@ -60,8 +51,10 @@ public class UrlController {
     public ResponseEntity<Void> redirect(@PathVariable String code) {
         String longUrl = store.get(code);
         if (longUrl == null) {
+            log.info("✈️ [Plane]            code {} not found -> 404", code);
             return ResponseEntity.notFound().build();          // 404
         }
+        log.info("✈️ [Plane]            flying! {} -> redirect to {}", code, longUrl);
         return ResponseEntity.status(HttpStatus.FOUND)          // 302
                 .location(URI.create(longUrl))                  // "Location" header
                 .build();
