@@ -1,0 +1,16 @@
+# STEP 4: local infrastructure. Start: docker compose -f infra/docker-compose.yml up -d
+services:
+  postgres:
+    image: postgres:17
+    container_name: c10-postgres
+    environment:
+      POSTGRES_DB: urlshortener
+      POSTGRES_USER: c10
+      POSTGRES_PASSWORD: c10pass      # local learning only, never do this in real envs
+    ports:
+      - "5432:5432"                   # laptop:5432 -> container:5432
+    volumes:
+      - pgdata:/var/lib/postgresql/data   # data survives container restarts
+
+volumes:
+  pgdata:

@@ -2,6 +2,7 @@ package com.challenger.urlshortener.repository;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Repository;
 
 import java.util.Map;
@@ -13,7 +14,13 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * @Repository = "Spring, create ONE object of this class and manage it" (a bean).
  *               (Same as @Component, the name just says "this is the storage layer".)
+ *
+ * @Profile("memory") = only created when you run with the "memory" profile:
+ *     ./mvnw spring-boot:run -Dspring-boot.run.profiles=memory
+ * Otherwise PostgresUrlRepository is used.
+ * (Two beans of the same interface active together = Spring wouldn't know which one to inject!)
  */
+@Profile("memory")
 @Repository
 public class InMemoryUrlRepository implements UrlRepository {
 
