@@ -12,6 +12,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicLong;
 
 // Runs before Spring Security, so rejected requests are logged too
 @Component
@@ -20,16 +21,27 @@ public class TomcatDoorFilter extends OncePerRequestFilter {
 
     private static final Logger log = LoggerFactory.getLogger(TomcatDoorFilter.class);
 
+    private final AtomicLong passengerCounter = new AtomicLong();
+
     @Override
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
+        long passenger = passengerCounter.incrementAndGet();
         long start = System.currentTimeMillis();
+
+        log.info("");
+        log.info("**************** PASSENGER #{} START: {} {} ****************",
+                passenger, request.getMethod(), request.getRequestURI());
         log.info("🚪 [Tomcat door]      passenger arrived: {} {}", request.getMethod(), request.getRequestURI());
 
-        chain.doFilter(request, response);
-
-        log.info("🚪 [Tomcat door]      leaving, status={} total={}ms",
-                response.getStatus(), System.currentTimeMillis() - start);
+        try {
+            chain.doFilter(request, response);
+        } finally {
+            log.info("🚪 [Tomcat door]      leaving, status={} total={}ms",
+                    response.getStatus(), System.currentTimeMillis() - start);
+            log.info("**************** PASSENGER #{} END: status={} ****************",
+                    passenger, response.getStatus());
+        }
     }
 }
