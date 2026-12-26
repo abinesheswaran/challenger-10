@@ -1,0 +1,93 @@
+{
+  "info": {
+    "name": "challenger-10",
+    "description": "URL shortener endpoints. Run 'Shorten URL' first: it saves the returned code into the {{code}} variable, so 'Redirect' works right after.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080" },
+    { "key": "code", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "url-shortener",
+      "item": [
+        {
+          "name": "Shorten URL",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('code', body.code);",
+                  "console.log('saved code =', body.code);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"url\": \"https://spring.io\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/shorten",
+              "host": ["{{baseUrl}}"],
+              "path": ["shorten"]
+            }
+          }
+        },
+        {
+          "name": "Redirect (302)",
+          "description": "Turn OFF 'Automatically follow redirects' in this request's Settings tab to see the raw 302 + Location header. Leave it ON and Postman follows it to spring.io.",
+          "protocolProfileBehavior": { "followRedirects": false },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status is 302', () => pm.response.to.have.status(302));",
+                  "pm.test('has Location header', () => pm.response.to.have.header('Location'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/{{code}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["{{code}}"]
+            }
+          }
+        },
+        {
+          "name": "Redirect - unknown code (404)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": ["pm.test('status is 404', () => pm.response.to.have.status(404));"]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{baseUrl}}/doesnotexist",
+              "host": ["{{baseUrl}}"],
+              "path": ["doesnotexist"]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
