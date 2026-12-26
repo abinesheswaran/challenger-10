@@ -40,4 +40,12 @@ public class UrlController {
                         .<Void>build())
                 .orElse(ResponseEntity.notFound().build());
     }
+
+    @DeleteMapping("/{code}")
+    public ResponseEntity<Void> remove(@PathVariable String code) {
+        log.info("✈️ [Plane]            boarding, asking pilot to remove");
+        return urlService.remove(code)
+                ? ResponseEntity.noContent().build()
+                : ResponseEntity.notFound().build();
+    }
 }

@@ -9,6 +9,7 @@
 1. **Shorten URL**: saves the returned `code` into the `{{code}}` variable.
 2. **Redirect (302)**: uses `{{code}}`; redirect-following is off, so you see the raw 302 + `Location`.
 3. **Redirect - unknown code (404)**
+4. **Delete URL**: 204 the first time, 404 if you run it again
 
 ## Variables (collection level)
 | Variable  | Default                 |

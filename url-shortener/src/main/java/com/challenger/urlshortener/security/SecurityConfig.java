@@ -31,6 +31,7 @@ public class SecurityConfig {
         http
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.POST, "/shorten").hasAuthority("SCOPE_url:write")
+                .requestMatchers(HttpMethod.DELETE, "/*").hasAuthority("SCOPE_url:write")
                 .requestMatchers(HttpMethod.GET, "/*").permitAll()
                 .anyRequest().authenticated()
             )

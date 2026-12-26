@@ -161,6 +161,38 @@
               ]
             }
           }
+        },
+        {
+          "name": "Delete URL (204, then 404)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"204 first time, 404 after\", () => pm.expect(pm.response.code).to.be.oneOf([204, 404]));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{token}}"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/{{code}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "{{code}}"
+              ]
+            }
+          }
         }
       ]
     },
