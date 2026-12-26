@@ -1,0 +1,20 @@
+$kind: http-request
+url: "{{baseUrl}}/shorten"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "url": "https://spring.io"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('status is 200', () => pm.response.to.have.status(200));
+      const body = pm.response.json();
+      pm.collectionVariables.set('code', body.code);
+      console.log('saved code =', body.code);
+    language: text/javascript
+order: 1000

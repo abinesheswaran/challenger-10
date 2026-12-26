@@ -39,6 +39,19 @@ public class UrlController {
         // Prints which Tomcat thread served this request. Watch the logs!
         System.out.println("shorten handled by thread: " + Thread.currentThread().getName());
 
+        // STEP 2 (learning only): print "who called me?" — the call stack, bottom = first caller.
+        // We skip noisy frames so only the important hops are shown.
+        System.out.println("---- call stack (read bottom -> top) ----");
+        for (StackTraceElement frame : new Exception().getStackTrace()) {
+            String c = frame.getClassName();
+            if (c.contains("Tomcat") || c.contains("coyote") || c.contains("Filter")
+                    || c.contains("DispatcherServlet") || c.contains("FrameworkServlet")
+                    || c.contains("HandlerAdapter") || c.contains("InvocableHandlerMethod")
+                    || c.contains("UrlController")) {
+                System.out.println("  " + c + "." + frame.getMethodName());
+            }
+        }
+
         return new ShortenResponse(code, "http://localhost:8080/" + code);
     }
 

@@ -1,0 +1,5 @@
+$kind: collection
+description: "URL shortener endpoints. Run 'Shorten URL' first: it saves the returned code into the {{code}} variable, so 'Redirect' works right after."
+variables:
+  baseUrl: http://localhost:8080
+  code: ""
