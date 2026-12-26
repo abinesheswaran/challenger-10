@@ -35,7 +35,14 @@
 			<artifactId>spring-boot-starter-webmvc</artifactId>
 		</dependency>
 
-		<!-- STEP 4: JPA = Hibernate (Java objects <-> SQL) + HikariCP (connection pool) + Spring Data -->
+		<!-- STEP 5b: Spring Security + "resource server" support:
+		     checks the JWT in "Authorization: Bearer ..." using the public key from the JWKS URL -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
+		</dependency>
+
+		<!-- STEP 4: JPA =Hibernate (Java objects <-> SQL) + HikariCP (connection pool) + Spring Data -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>
 			<artifactId>spring-boot-starter-data-jpa</artifactId>
