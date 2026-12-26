@@ -13,15 +13,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 
-/**
- * ✈️ AIRPORT ANALOGY
- *   🚪 Tomcat (entrance door) let the passenger in and gave them an escort (= thread).
- *   This filter is the FIRST one in the chain, so it logs every arrival/departure,
- *   even passengers that the passport check (Spring Security) sends back home.
- *
- * @Order(HIGHEST_PRECEDENCE) = run before every other filter, including Spring Security.
- * (Without it, this filter would run AFTER security and never see rejected requests.)
- */
+// Runs before Spring Security, so rejected requests are logged too
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class TomcatDoorFilter extends OncePerRequestFilter {
@@ -35,9 +27,8 @@ public class TomcatDoorFilter extends OncePerRequestFilter {
         long start = System.currentTimeMillis();
         log.info("🚪 [Tomcat door]      passenger arrived: {} {}", request.getMethod(), request.getRequestURI());
 
-        chain.doFilter(request, response);   // -> Spring Security -> DispatcherServlet -> ...
+        chain.doFilter(request, response);
 
-        // ---- everything below runs on the way BACK ----
         log.info("🚪 [Tomcat door]      leaving, status={} total={}ms",
                 response.getStatus(), System.currentTimeMillis() - start);
     }

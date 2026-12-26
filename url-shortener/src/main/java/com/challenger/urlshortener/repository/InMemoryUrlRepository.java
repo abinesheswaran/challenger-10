@@ -9,24 +9,13 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * 🧳 CARGO HOLD (in-memory version). Data is lost on restart; Postgres comes next.
- *
- * @Repository = "Spring, create ONE object of this class and manage it" (a bean).
- *               (Same as @Component, the name just says "this is the storage layer".)
- *
- * @Profile("memory") = only created when you run with the "memory" profile:
- *     ./mvnw spring-boot:run -Dspring-boot.run.profiles=memory
- * Otherwise PostgresUrlRepository is used.
- * (Two beans of the same interface active together = Spring wouldn't know which one to inject!)
- */
+// Active only with: ./mvnw spring-boot:run -Dspring-boot.run.profiles=memory
 @Profile("memory")
 @Repository
 public class InMemoryUrlRepository implements UrlRepository {
 
     private static final Logger log = LoggerFactory.getLogger(InMemoryUrlRepository.class);
 
-    // ConcurrentHashMap: many Tomcat threads (escorts) use this ONE object at the same time.
     private final Map<String, String> store = new ConcurrentHashMap<>();
 
     public InMemoryUrlRepository() {

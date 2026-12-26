@@ -6,13 +6,6 @@ import org.springframework.stereotype.Repository;
 
 import java.util.Optional;
 
-/**
- * 🧳 CARGO HOLD (Postgres version). Implements the SAME interface as InMemoryUrlRepository,
- * so UrlService doesn't change at all.
- *
- * It just delegates to the Spring Data repository:
- *   UrlService -> PostgresUrlRepository -> ShortUrlJpaRepository -> Hibernate -> HikariCP -> Postgres
- */
 @Repository
 public class PostgresUrlRepository implements UrlRepository {
 
@@ -22,20 +15,18 @@ public class PostgresUrlRepository implements UrlRepository {
 
     public PostgresUrlRepository(ShortUrlJpaRepository jpa) {
         this.jpa = jpa;
-        // getClass() shows the class Spring GENERATED for our interface (a proxy)
         log.info("🏗️ [Spring startup]   built PostgresUrlRepository, injected {}", jpa.getClass().getSimpleName());
     }
 
     @Override
     public void save(String code, String longUrl) {
         log.info("🧳 [Cargo hold]       saving {} to Postgres", code);
-        jpa.save(new ShortUrl(code, longUrl));   // Hibernate turns this into INSERT
+        jpa.save(new ShortUrl(code, longUrl));
     }
 
     @Override
     public Optional<String> findByCode(String code) {
         log.info("🧳 [Cargo hold]       looking up {} in Postgres", code);
-        return jpa.findByCode(code)              // Hibernate turns this into SELECT
-                .map(ShortUrl::getLongUrl);       // entity -> just the URL string
+        return jpa.findByCode(code).map(ShortUrl::getLongUrl);
     }
 }

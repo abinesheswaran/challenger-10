@@ -1,0 +1,4 @@
+$kind: http-request
+url: "{{authUrl}}/.well-known/jwks.json"
+method: GET
+order: 2000

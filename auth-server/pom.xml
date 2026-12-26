@@ -35,8 +35,6 @@
 			<artifactId>spring-boot-starter-webmvc</artifactId>
 		</dependency>
 
-		<!-- Spring Security's JWT module. Brings in Nimbus: the library that builds/signs JWTs and JWKS.
-		     (Only this module, NOT the security starter, so no login filters get added here.) -->
 		<dependency>
 			<groupId>org.springframework.security</groupId>
 			<artifactId>spring-security-oauth2-jose</artifactId>

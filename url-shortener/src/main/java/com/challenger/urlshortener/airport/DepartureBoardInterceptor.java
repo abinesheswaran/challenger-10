@@ -10,15 +10,6 @@ import org.springframework.web.servlet.HandlerInterceptor;
 import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
-/**
- * ✈️ AIRPORT ANALOGY
- *   🏛️ Hall = DispatcherServlet
- *   📺 Departure board = HandlerMapping (URL -> which controller method = which gate)
- *
- * An Interceptor runs INSIDE Spring MVC, right AFTER the HandlerMapping picked the gate,
- * so here we already know WHICH method will handle the request.
- * (Filters run before Spring MVC and don't know that.)
- */
 @Component
 public class DepartureBoardInterceptor implements HandlerInterceptor, WebMvcConfigurer {
 
@@ -31,10 +22,9 @@ public class DepartureBoardInterceptor implements HandlerInterceptor, WebMvcConf
                     request.getMethod(), request.getRequestURI(),
                     gate.getBeanType().getSimpleName(), gate.getMethod().getName());
         }
-        return true;   // true = continue to the gate. false = stop here.
+        return true;
     }
 
-    // Registers this interceptor with Spring MVC
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
         registry.addInterceptor(this);

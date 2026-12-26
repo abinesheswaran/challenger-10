@@ -17,19 +17,11 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.Map;
 
-/**
- * 🛂 PASSPORT OFFICE (dummy auth server). NO real login, NO passwords: learning only.
- *
- *   POST /token                  -> issues a passport (JWT) signed with the PRIVATE key
- *   GET  /.well-known/jwks.json  -> shows the PUBLIC key, so airports (our URL shortener)
- *                                   can check that passports are genuine
- *
- * Real-world equivalents: Keycloak, Okta, Auth0, Salesforce Identity... they expose the same JWKS idea.
- */
 @RestController
 public class AuthController {
 
     private static final Logger log = LoggerFactory.getLogger(AuthController.class);
+    private static final long TOKEN_TTL_SECONDS = 3600;
 
     private final RSAKey rsaKey;
     private final String issuer;
@@ -42,36 +34,30 @@ public class AuthController {
     record TokenRequest(String username) {}
     record TokenResponse(String access_token, String token_type, long expires_in) {}
 
-    /** Issue a JWT for any username (dummy: no password check). */
     @PostMapping("/token")
     public TokenResponse token(@RequestBody TokenRequest request) throws JOSEException {
         Instant now = Instant.now();
-        long ttlSeconds = 3600;   // valid for 1 hour
 
-        // CLAIMS = what the passport says about you
         JWTClaimsSet claims = new JWTClaimsSet.Builder()
-                .issuer(issuer)                         // "iss": who issued it
-                .subject(request.username())            // "sub": who it belongs to
-                .issueTime(Date.from(now))              // "iat"
-                .expirationTime(Date.from(now.plusSeconds(ttlSeconds)))  // "exp"
-                .claim("scope", "url:read url:write")   // what you're allowed to do (used later)
+                .issuer(issuer)
+                .subject(request.username())
+                .issueTime(Date.from(now))
+                .expirationTime(Date.from(now.plusSeconds(TOKEN_TTL_SECONDS)))
+                .claim("scope", "url:read url:write")
                 .build();
 
-        // HEADER = how it's signed (RS256) + which key (kid)
         JWSHeader header = new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(rsaKey.getKeyID()).build();
 
-        // SIGN with the PRIVATE key
         SignedJWT jwt = new SignedJWT(header, claims);
         jwt.sign(new RSASSASigner(rsaKey));
 
         log.info("🛂 [Passport office]  issued token for '{}'", request.username());
-        return new TokenResponse(jwt.serialize(), "Bearer", ttlSeconds);
+        return new TokenResponse(jwt.serialize(), "Bearer", TOKEN_TTL_SECONDS);
     }
 
-    /** Publish ONLY the public part of the key. */
     @GetMapping("/.well-known/jwks.json")
     public Map<String, Object> jwks() {
         log.info("🔑 [Passport office]  someone downloaded our public key (JWKS)");
-        return new JWKSet(rsaKey.toPublicJWK()).toJSONObject();   // toPublicJWK() strips the private part
+        return new JWKSet(rsaKey.toPublicJWK()).toJSONObject();
     }
 }

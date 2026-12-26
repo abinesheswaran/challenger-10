@@ -14,23 +14,14 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyAdvice;
 
 import java.lang.reflect.Type;
 
-/**
- * ✈️ AIRPORT ANALOGY
- *   👩‍✈️ Gate staff = HandlerAdapter + Jackson
- *      - before boarding: UNPACK the bag   (JSON  -> Java object)  = afterBodyRead
- *      - after landing:   PACK the bag     (Java object -> JSON)   = beforeBodyWrite
- *
- * These are Spring hooks that run right around the JSON conversion.
- */
 @ControllerAdvice
 public class GateStaffAdvice extends RequestBodyAdviceAdapter implements ResponseBodyAdvice<Object> {
 
     private static final Logger log = LoggerFactory.getLogger(GateStaffAdvice.class);
 
-    // ---------- UNPACK (request JSON -> Java) ----------
     @Override
     public boolean supports(MethodParameter p, Type t, Class<? extends HttpMessageConverter<?>> c) {
-        return true;   // watch every @RequestBody
+        return true;
     }
 
     @Override
@@ -40,10 +31,9 @@ public class GateStaffAdvice extends RequestBodyAdviceAdapter implements Respons
         return body;
     }
 
-    // ---------- PACK (Java -> response JSON) ----------
     @Override
     public boolean supports(MethodParameter p, Class<? extends HttpMessageConverter<?>> c) {
-        return true;   // watch every response body
+        return true;
     }
 
     @Override

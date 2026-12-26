@@ -1,0 +1,19 @@
+$kind: http-request
+url: "{{authUrl}}/token"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: text
+  content: |-
+    {
+      "username": "abinesh"
+    }
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("status is 200", () => pm.response.to.have.status(200));
+      pm.collectionVariables.set("token", pm.response.json().access_token);
+      console.log("saved token");
+    language: text/javascript
+order: 1000

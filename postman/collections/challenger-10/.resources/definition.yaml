@@ -1,5 +1,7 @@
 $kind: collection
-description: "URL shortener endpoints. Run 'Shorten URL' first: it saves the returned code into the {{code}} variable, so 'Redirect' works right after."
+description: Run auth-server > Get Token FIRST (saves {{token}}). Then url-shortener > Shorten URL (saves {{code}}), then Redirect.
 variables:
   baseUrl: http://localhost:8080
   code: ""
+  authUrl: http://localhost:9500
+  token: ""
