@@ -5,8 +5,22 @@
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
-    { "key": "baseUrl", "value": "http://localhost:8080" },
-    { "key": "code", "value": "" }
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080"
+    },
+    {
+      "key": "code",
+      "value": ""
+    },
+    {
+      "key": "authUrl",
+      "value": "http://localhost:9500"
+    },
+    {
+      "key": "token",
+      "value": ""
+    }
   ],
   "item": [
     {
@@ -30,22 +44,33 @@
           ],
           "request": {
             "method": "POST",
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"url\": \"https://spring.io\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/shorten",
-              "host": ["{{baseUrl}}"],
-              "path": ["shorten"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "shorten"
+              ]
             }
           }
         },
         {
           "name": "Redirect (302)",
           "description": "Turn OFF 'Automatically follow redirects' in this request's Settings tab to see the raw 302 + Location header. Leave it ON and Postman follows it to spring.io.",
-          "protocolProfileBehavior": { "followRedirects": false },
+          "protocolProfileBehavior": {
+            "followRedirects": false
+          },
           "event": [
             {
               "listen": "test",
@@ -62,8 +87,12 @@
             "method": "GET",
             "url": {
               "raw": "{{baseUrl}}/{{code}}",
-              "host": ["{{baseUrl}}"],
-              "path": ["{{code}}"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "{{code}}"
+              ]
             }
           }
         },
@@ -74,7 +103,9 @@
               "listen": "test",
               "script": {
                 "type": "text/javascript",
-                "exec": ["pm.test('status is 404', () => pm.response.to.have.status(404));"]
+                "exec": [
+                  "pm.test('status is 404', () => pm.response.to.have.status(404));"
+                ]
               }
             }
           ],
@@ -82,8 +113,71 @@
             "method": "GET",
             "url": {
               "raw": "{{baseUrl}}/doesnotexist",
-              "host": ["{{baseUrl}}"],
-              "path": ["doesnotexist"]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "doesnotexist"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "auth-server",
+      "item": [
+        {
+          "name": "Get Token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set(\"token\", pm.response.json().access_token);",
+                  "console.log(\"saved token\");"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"username\": \"abinesh\"\n}"
+            },
+            "url": {
+              "raw": "{{authUrl}}/token",
+              "host": [
+                "{{authUrl}}"
+              ],
+              "path": [
+                "token"
+              ]
+            }
+          }
+        },
+        {
+          "name": "Get JWKS (public key)",
+          "request": {
+            "method": "GET",
+            "url": {
+              "raw": "{{authUrl}}/.well-known/jwks.json",
+              "host": [
+                "{{authUrl}}"
+              ],
+              "path": [
+                ".well-known",
+                "jwks.json"
+              ]
             }
           }
         }

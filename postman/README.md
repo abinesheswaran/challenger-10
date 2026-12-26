@@ -17,3 +17,8 @@
 | `code`    | set automatically       |
 
 We update this collection every time we add an endpoint.
+
+## auth-server (Step 5)
+Start it: `cd auth-server && ./mvnw spring-boot:run` (port 9500)
+1. **Get Token**: saves the JWT into `{{token}}`. Paste it into https://jwt.io to see inside.
+2. **Get JWKS**: the public key the URL shortener will download.
