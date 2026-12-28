@@ -27,6 +27,6 @@ public class DepartureBoardInterceptor implements HandlerInterceptor, WebMvcConf
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(this);
+        registry.addInterceptor(this).excludePathPatterns("/actuator/**");
     }
 }

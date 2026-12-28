@@ -24,6 +24,11 @@ public class TomcatDoorFilter extends OncePerRequestFilter {
     private final AtomicLong passengerCounter = new AtomicLong();
 
     @Override
+    protected boolean shouldNotFilter(HttpServletRequest request) {
+        return request.getRequestURI().startsWith("/actuator");
+    }
+
+    @Override
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {

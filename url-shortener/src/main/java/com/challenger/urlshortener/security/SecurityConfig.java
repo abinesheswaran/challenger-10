@@ -33,6 +33,8 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.POST, "/shorten").hasAuthority("SCOPE_url:write")
                 .requestMatchers(HttpMethod.DELETE, "/*").hasAuthority("SCOPE_url:write")
                 .requestMatchers(HttpMethod.GET, "/*").permitAll()
+                // Local learning setup only. In production, put actuator on a separate internal port.
+                .requestMatchers(HttpMethod.GET, "/actuator/**").permitAll()
                 .anyRequest().authenticated()
             )
             .oauth2ResourceServer(rs -> rs
@@ -55,6 +57,11 @@ public class SecurityConfig {
     }
 
     static class PassportCheckLogFilter extends OncePerRequestFilter {
+        @Override
+        protected boolean shouldNotFilter(HttpServletRequest request) {
+            return request.getRequestURI().startsWith("/actuator");
+        }
+
         @Override
         protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                         FilterChain chain) throws ServletException, IOException {
