@@ -23,3 +23,7 @@ We update this collection every time we add an endpoint.
 Start it: `cd auth-server && ./mvnw spring-boot:run` (port 9500)
 1. **Get Token**: saves the JWT into `{{token}}`. Paste it into https://jwt.io to see inside.
 2. **Get JWKS**: the public key the URL shortener will download.
+
+## actuator (Day 2)
+Health and metrics. No token needed. **Don't send an `Authorization` header here:**
+an expired or invalid token gets a 401 even on public endpoints.
