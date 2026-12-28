@@ -2,7 +2,7 @@
   "uid": "url-shortener",
   "title": "URL shortener: the airport",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "5s",
   "time": {
     "from": "now-15m",
@@ -168,7 +168,7 @@
       "targets": [
         {
           "expr": "tomcat_threads_busy_threads{application=\"url-shortener\"}",
-          "legendFormat": "busy",
+          "legendFormat": "busy {{pod}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -177,7 +177,7 @@
         },
         {
           "expr": "tomcat_threads_current_threads{application=\"url-shortener\"}",
-          "legendFormat": "current (hired)",
+          "legendFormat": "current (hired) {{pod}}",
           "refId": "B",
           "datasource": {
             "type": "prometheus",
@@ -186,7 +186,7 @@
         },
         {
           "expr": "tomcat_threads_config_max_threads{application=\"url-shortener\"}",
-          "legendFormat": "max",
+          "legendFormat": "max {{pod}}",
           "refId": "C",
           "datasource": {
             "type": "prometheus",
@@ -235,7 +235,7 @@
       "targets": [
         {
           "expr": "hikaricp_connections_active{application=\"url-shortener\"}",
-          "legendFormat": "active (in use)",
+          "legendFormat": "active (in use) {{pod}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -244,7 +244,7 @@
         },
         {
           "expr": "hikaricp_connections_idle{application=\"url-shortener\"}",
-          "legendFormat": "idle",
+          "legendFormat": "idle {{pod}}",
           "refId": "B",
           "datasource": {
             "type": "prometheus",
@@ -253,7 +253,7 @@
         },
         {
           "expr": "hikaricp_connections_pending{application=\"url-shortener\"}",
-          "legendFormat": "PENDING (threads waiting)",
+          "legendFormat": "PENDING (threads waiting) {{pod}}",
           "refId": "C",
           "datasource": {
             "type": "prometheus",
@@ -262,7 +262,7 @@
         },
         {
           "expr": "hikaricp_connections_max{application=\"url-shortener\"}",
-          "legendFormat": "max",
+          "legendFormat": "max {{pod}}",
           "refId": "D",
           "datasource": {
             "type": "prometheus",
@@ -311,7 +311,7 @@
       "targets": [
         {
           "expr": "rate(hikaricp_connections_acquire_seconds_sum{application=\"url-shortener\"}[30s]) / rate(hikaricp_connections_acquire_seconds_count{application=\"url-shortener\"}[30s])",
-          "legendFormat": "avg wait",
+          "legendFormat": "avg wait {{pod}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -320,7 +320,7 @@
         },
         {
           "expr": "hikaricp_connections_acquire_seconds_max{application=\"url-shortener\"}",
-          "legendFormat": "max wait",
+          "legendFormat": "max wait {{pod}}",
           "refId": "B",
           "datasource": {
             "type": "prometheus",
@@ -329,7 +329,7 @@
         },
         {
           "expr": "rate(hikaricp_connections_usage_seconds_sum{application=\"url-shortener\"}[30s]) / rate(hikaricp_connections_usage_seconds_count{application=\"url-shortener\"}[30s])",
-          "legendFormat": "avg time held",
+          "legendFormat": "avg time held {{pod}}",
           "refId": "C",
           "datasource": {
             "type": "prometheus",
@@ -378,7 +378,7 @@
       "targets": [
         {
           "expr": "sum by (status) (rate(http_server_requests_seconds_count{application=\"url-shortener\", uri!~\"/actuator.*\", status=~\"4..|5..\"}[30s]))",
-          "legendFormat": "{{status}}",
+          "legendFormat": "{{status}} {{pod}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -426,8 +426,8 @@
       },
       "targets": [
         {
-          "expr": "sum(jvm_memory_used_bytes{application=\"url-shortener\", area=\"heap\"})",
-          "legendFormat": "used",
+          "expr": "sum by (pod) (jvm_memory_used_bytes{application=\"url-shortener\", area=\"heap\"})",
+          "legendFormat": "used {{pod}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -435,8 +435,8 @@
           }
         },
         {
-          "expr": "sum(jvm_memory_committed_bytes{application=\"url-shortener\", area=\"heap\"})",
-          "legendFormat": "committed",
+          "expr": "sum by (pod) (jvm_memory_committed_bytes{application=\"url-shortener\", area=\"heap\"})",
+          "legendFormat": "committed {{pod}}",
           "refId": "B",
           "datasource": {
             "type": "prometheus",
@@ -485,7 +485,7 @@
       "targets": [
         {
           "expr": "process_cpu_usage{application=\"url-shortener\"}",
-          "legendFormat": "app process",
+          "legendFormat": "app process {{pod}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -494,7 +494,7 @@
         },
         {
           "expr": "system_cpu_usage{application=\"url-shortener\"}",
-          "legendFormat": "whole machine",
+          "legendFormat": "whole machine {{pod}}",
           "refId": "B",
           "datasource": {
             "type": "prometheus",
@@ -543,7 +543,7 @@
       "targets": [
         {
           "expr": "jvm_threads_live_threads{application=\"url-shortener\"}",
-          "legendFormat": "live",
+          "legendFormat": "live {{pod}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -551,8 +551,8 @@
           }
         },
         {
-          "expr": "sum by (state) (jvm_threads_states_threads{application=\"url-shortener\"})",
-          "legendFormat": "{{state}}",
+          "expr": "sum by (pod, state) (jvm_threads_states_threads{application=\"url-shortener\"})",
+          "legendFormat": "{{state}} {{pod}}",
           "refId": "B",
           "datasource": {
             "type": "prometheus",
@@ -600,13 +600,62 @@
       },
       "targets": [
         {
-          "expr": "sum by (cause) (rate(jvm_gc_pause_seconds_sum{application=\"url-shortener\"}[30s]))",
-          "legendFormat": "{{cause}}",
+          "expr": "sum by (pod, cause) (rate(jvm_gc_pause_seconds_sum{application=\"url-shortener\"}[30s]))",
+          "legendFormat": "{{cause}} {{pod}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
           }
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "⚖️ Requests per second by pod (load balancing)",
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (pod) (rate(http_server_requests_seconds_count{application=\"url-shortener\", uri!~\"/actuator.*\"}[30s]))",
+          "legendFormat": "{{pod}}"
         }
       ]
     }

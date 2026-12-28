@@ -24,3 +24,23 @@ kubectl -n c10 get pods -o wide
 kubectl -n c10 logs -f deploy/url-shortener           # logs of one pod
 kubectl -n c10 scale deploy/url-shortener --replicas=2
 ```
+
+## Monitoring (Prometheus + Grafana inside the cluster)
+```bash
+kubectl -n c10 create configmap grafana-dashboards --from-file=infra/grafana/dashboards/ \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -f infra/k8s/
+```
+
+## Reach the cluster from your Mac (Postman, browser)
+```bash
+./infra/k8s/port-forward.sh     # keep the terminal open
+```
+| What | URL |
+|---|---|
+| url-shortener | http://localhost:8090 |
+| auth-server | http://localhost:9600 |
+| Prometheus | http://localhost:9091/targets |
+| Grafana | http://localhost:3001/d/url-shortener |
+
+port-forward always talks to ONE pod. To see load balancing, send traffic from inside the cluster.
