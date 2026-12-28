@@ -1,0 +1,46 @@
+# The key pair Secret is created from your local .pem files (never committed):
+#   kubectl -n c10 create secret generic auth-keys --from-file=auth-server/keys/private.pem --from-file=auth-server/keys/public.pem
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: auth-server
+  namespace: c10
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: auth-server }
+  template:
+    metadata:
+      labels: { app: auth-server }
+    spec:
+      containers:
+        - name: auth-server
+          image: auth-server:dev
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 9500
+          env:
+            # Inside the cluster everyone reaches the auth server by its Service name
+            - name: AUTH_ISSUER
+              value: http://auth-server:9500
+            - name: AUTH_KEYS_PRIVATE
+              value: /app/keys/private.pem
+            - name: AUTH_KEYS_PUBLIC
+              value: /app/keys/public.pem
+          volumeMounts:
+            - name: keys
+              mountPath: /app/keys
+              readOnly: true
+      volumes:
+        - name: keys
+          secret: { secretName: auth-keys }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: auth-server
+  namespace: c10
+spec:
+  selector: { app: auth-server }
+  ports:
+    - port: 9500

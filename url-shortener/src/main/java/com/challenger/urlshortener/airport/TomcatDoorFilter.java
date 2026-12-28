@@ -23,6 +23,9 @@ public class TomcatDoorFilter extends OncePerRequestFilter {
 
     private final AtomicLong passengerCounter = new AtomicLong();
 
+    // In Kubernetes, HOSTNAME is the pod name, so responses show which pod served them
+    private final String servedBy = System.getenv().getOrDefault("HOSTNAME", "local");
+
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         return request.getRequestURI().startsWith("/actuator");
@@ -39,6 +42,7 @@ public class TomcatDoorFilter extends OncePerRequestFilter {
         log.info("**************** PASSENGER #{} START: {} {} ****************",
                 passenger, request.getMethod(), request.getRequestURI());
         log.info("🚪 [Tomcat door]      passenger arrived: {} {}", request.getMethod(), request.getRequestURI());
+        response.setHeader("X-Served-By", servedBy);
 
         try {
             chain.doFilter(request, response);
