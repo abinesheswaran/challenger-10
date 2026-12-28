@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: url-shortener
+    metrics_path: /actuator/prometheus
+    static_configs:
+      # host.docker.internal = "the Mac", seen from inside a Docker container
+      - targets: ["host.docker.internal:8080"]

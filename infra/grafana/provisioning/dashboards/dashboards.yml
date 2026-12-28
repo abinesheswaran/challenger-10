@@ -1,0 +1,7 @@
+apiVersion: 1
+providers:
+  - name: challenger-10
+    folder: challenger-10
+    type: file
+    options:
+      path: /var/lib/grafana/dashboards
