@@ -1,5 +1,6 @@
 package com.challenger.urlshortener.service;
 
+import com.challenger.urlshortener.cache.UrlCache;
 import com.challenger.urlshortener.exception.UrlNotFoundException;
 import com.challenger.urlshortener.repository.ShortUrl;
 import com.challenger.urlshortener.repository.ShortUrlRepository;
@@ -17,7 +18,8 @@ class UrlServiceTest {
 
     private final ShortUrlRepository repository = mock(ShortUrlRepository.class);
     private final CodeGenerator codeGenerator = mock(CodeGenerator.class);
-    private final UrlService service = new UrlService(repository, codeGenerator);
+    private final UrlCache urlCache = mock(UrlCache.class);
+    private final UrlService service = new UrlService(repository, codeGenerator, urlCache);
 
     @Test
     void retriesWithNewCodeWhenCodeIsTaken() {
@@ -42,6 +44,7 @@ class UrlServiceTest {
 
     @Test
     void resolveThrowsWhenCodeUnknown() {
+        when(urlCache.get("nope00")).thenReturn(Optional.empty());
         when(repository.findByCode("nope00")).thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> service.resolve("nope00")).isInstanceOf(UrlNotFoundException.class);
