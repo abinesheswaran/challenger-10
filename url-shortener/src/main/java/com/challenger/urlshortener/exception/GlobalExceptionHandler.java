@@ -59,6 +59,12 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return ResponseEntity.badRequest().body(validationProblem(errors));
     }
 
+    @ExceptionHandler(UrlNotFoundException.class)
+    public ProblemDetail handleNotFound(UrlNotFoundException ex) {
+        log.info("🚨 [Incident desk]    {} -> 404", ex.getMessage());
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+    }
+
     // Anything we didn't expect: log the full stack trace, but never leak it to the client
     @ExceptionHandler(Exception.class)
     public ProblemDetail handleUnexpected(Exception ex) {
