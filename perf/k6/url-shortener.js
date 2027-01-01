@@ -63,13 +63,13 @@ export default function (data) {
 // Known code -> answered by Redis, Postgres not touched
 function cacheHit(data) {
   const code = data.codes[Math.floor(Math.random() * data.codes.length)];
-  const res = http.get(`${BASE}/${code}`, { tags: { kind: 'cache-hit' } });
+  const res = http.get(`${BASE}/${code}`, { tags: { kind: 'cache-hit', name: 'GET /{code}' } });
   check(res, { 'cache-hit 302': (r) => r.status === 302 });
 }
 
 // Unknown code -> Redis MISS -> SELECT in Postgres -> 404 (misses are not cached)
 function dbRead() {
-  const res = http.get(`${BASE}/${randomCode()}`, { tags: { kind: 'db-read' } });
+  const res = http.get(`${BASE}/${randomCode()}`, { tags: { kind: 'db-read', name: 'GET /{code}' } });
   check(res, { 'db-read 404': (r) => r.status === 404 });
 }
 

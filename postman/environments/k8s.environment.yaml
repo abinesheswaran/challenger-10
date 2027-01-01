@@ -1,8 +1,6 @@
 name: k8s
 values:
   - key: baseUrl
-    value: http://localhost:8090
-    enabled: true
+    value: 'http://localhost:8090'
   - key: authUrl
-    value: http://localhost:9600
-    enabled: true
+    value: 'http://localhost:9600'

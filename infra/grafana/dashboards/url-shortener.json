@@ -196,9 +196,9 @@
       ]
     },
     {
-      "id": 4,
+      "id": 8,
       "type": "timeseries",
-      "title": "🚚 Hikari connections (radio channels)",
+      "title": "🔥 CPU usage",
       "gridPos": {
         "x": 12,
         "y": 8,
@@ -211,7 +211,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
+          "unit": "percentunit",
           "custom": {
             "lineWidth": 2,
             "fillOpacity": 10
@@ -234,8 +234,8 @@
       },
       "targets": [
         {
-          "expr": "hikaricp_connections_active{application=\"url-shortener\"}",
-          "legendFormat": "active (in use) {{pod}}",
+          "expr": "process_cpu_usage{application=\"url-shortener\"}",
+          "legendFormat": "app process {{pod}}",
           "refId": "A",
           "datasource": {
             "type": "prometheus",
@@ -243,27 +243,9 @@
           }
         },
         {
-          "expr": "hikaricp_connections_idle{application=\"url-shortener\"}",
-          "legendFormat": "idle {{pod}}",
+          "expr": "system_cpu_usage{application=\"url-shortener\"}",
+          "legendFormat": "whole machine {{pod}}",
           "refId": "B",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
-        },
-        {
-          "expr": "hikaricp_connections_pending{application=\"url-shortener\"}",
-          "legendFormat": "PENDING (threads waiting) {{pod}}",
-          "refId": "C",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
-        },
-        {
-          "expr": "hikaricp_connections_max{application=\"url-shortener\"}",
-          "legendFormat": "max {{pod}}",
-          "refId": "D",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -339,9 +321,9 @@
       ]
     },
     {
-      "id": 6,
+      "id": 4,
       "type": "timeseries",
-      "title": "🚨 Errors per second (4xx / 5xx)",
+      "title": "🚚 Hikari connections (radio channels)",
       "gridPos": {
         "x": 12,
         "y": 16,
@@ -354,7 +336,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "reqps",
+          "unit": "short",
           "custom": {
             "lineWidth": 2,
             "fillOpacity": 10
@@ -377,9 +359,36 @@
       },
       "targets": [
         {
-          "expr": "sum by (status) (rate(http_server_requests_seconds_count{application=\"url-shortener\", uri!~\"/actuator.*\", status=~\"4..|5..\"}[30s]))",
-          "legendFormat": "{{status}} {{pod}}",
+          "expr": "hikaricp_connections_active{application=\"url-shortener\"}",
+          "legendFormat": "active (in use) {{pod}}",
           "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "expr": "hikaricp_connections_idle{application=\"url-shortener\"}",
+          "legendFormat": "idle {{pod}}",
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "expr": "hikaricp_connections_pending{application=\"url-shortener\"}",
+          "legendFormat": "PENDING (threads waiting) {{pod}}",
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "expr": "hikaricp_connections_max{application=\"url-shortener\"}",
+          "legendFormat": "max {{pod}}",
+          "refId": "D",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -446,9 +455,9 @@
       ]
     },
     {
-      "id": 8,
+      "id": 6,
       "type": "timeseries",
-      "title": "🔥 CPU usage",
+      "title": "🚨 Errors per second (4xx / 5xx)",
       "gridPos": {
         "x": 12,
         "y": 24,
@@ -461,7 +470,7 @@
       },
       "fieldConfig": {
         "defaults": {
-          "unit": "percentunit",
+          "unit": "reqps",
           "custom": {
             "lineWidth": 2,
             "fillOpacity": 10
@@ -484,18 +493,9 @@
       },
       "targets": [
         {
-          "expr": "process_cpu_usage{application=\"url-shortener\"}",
-          "legendFormat": "app process {{pod}}",
+          "expr": "sum by (status) (rate(http_server_requests_seconds_count{application=\"url-shortener\", uri!~\"/actuator.*\", status=~\"4..|5..\"}[30s]))",
+          "legendFormat": "{{status}} {{pod}}",
           "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          }
-        },
-        {
-          "expr": "system_cpu_usage{application=\"url-shortener\"}",
-          "legendFormat": "whole machine {{pod}}",
-          "refId": "B",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
