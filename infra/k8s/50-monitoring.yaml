@@ -109,6 +109,27 @@ data:
         type: prometheus
         url: http://prometheus:9090
         isDefault: true
+      - name: Tempo
+        uid: tempo
+        type: tempo
+        url: http://tempo:3200
+        jsonData:
+          tracesToLogsV2:
+            datasourceUid: loki
+            spanStartTimeShift: -5m
+            spanEndTimeShift: 5m
+            customQuery: true
+            query: '{namespace="c10"} |= "$${__trace.traceId}"'
+      - name: Loki
+        uid: loki
+        type: loki
+        url: http://loki:3100
+        jsonData:
+          derivedFields:
+            - name: traceId
+              matcherRegex: '\[([0-9a-f]{32})\]'
+              datasourceUid: tempo
+              url: '$${__value.raw}'
   dashboards.yml: |
     apiVersion: 1
     providers:

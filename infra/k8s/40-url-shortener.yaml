@@ -39,6 +39,10 @@ spec:
               value: http://auth-server:9500
             - name: JAVA_TOOL_OPTIONS
               value: -XX:MaxRAMPercentage=75
+            - name: MANAGEMENT_TRACING_SAMPLING_PROBABILITY
+              value: "0.1"
+            - name: MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT
+              value: http://tempo:4318/v1/traces
             # Production-like logging: per-request logs would cost more CPU than the work itself
             - name: LOGGING_LEVEL_COM_CHALLENGER_URLSHORTENER
               value: WARN

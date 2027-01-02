@@ -32,6 +32,17 @@ kubectl -n c10 create configmap grafana-dashboards --from-file=infra/grafana/das
 kubectl apply -f infra/k8s/
 ```
 
+## What each file is
+| File | What |
+|---|---|
+| `00-namespace.yaml` | namespace `c10` |
+| `10-postgres.yaml` / `20-redis.yaml` | data stores |
+| `30-auth-server.yaml` / `40-url-shortener.yaml` | the two apps |
+| `50-monitoring.yaml` | Prometheus + Grafana (datasources: Prometheus, Tempo, Loki) |
+| `51-tempo.yaml` | traces (OTLP on 4318, kept 2 h) |
+| `52-loki.yaml` / `53-alloy.yaml` | logs: Alloy tails app pods → Loki (kept 24 h) |
+| `60-hpa.yaml` | autoscaling 1–4 pods at 80% of the CPU request |
+
 ## Reach the cluster from your Mac (Postman, browser)
 ```bash
 ./infra/k8s/port-forward.sh     # keep the terminal open
