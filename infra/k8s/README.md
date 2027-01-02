@@ -2,7 +2,7 @@
 
 ## First time
 ```bash
-minikube start --driver=docker --cpus=4 --memory=5g
+minikube start --driver=docker --cpus=4 --memory=7g
 kubectl apply -f infra/k8s/00-namespace.yaml
 kubectl -n c10 create secret generic auth-keys \
   --from-file=auth-server/keys/private.pem --from-file=auth-server/keys/public.pem
