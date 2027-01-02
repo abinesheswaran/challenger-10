@@ -8,7 +8,7 @@ All tests run **k6 inside minikube** via `./perf/run.sh <scenario> <users> <dura
 |---|---|---|---|---|---|---|---|---|---|---|
 | 1 | Cache hits | 3 | 5 | 20 | 10,759 | 0.34 ms | 1.34 ms | 52.7 ms | 93–100% | CPU limit (433 throttles) + SerialGC pauses |
 | 1b | Cache hits, fewer users | 3 | 5 | 5 | 14,028 | 0.20 ms | 0.32 ms | 0.64 ms | 82–85% | Not saturated: less throttling & GC → more throughput |
-| 2 | DB reads | 3 | 5 | 20 | | | | | | |
+| 2 | DB reads | 3 | 5 | 20 | 6,874 | 0.64 ms | 3.1 ms | 69.3 ms | 88–91% | Still app CPU: each miss costs ~1.6× CPU; pool idle (pending 0) |
 | 3 | DB reads, pool = 1 | 3 | 1 | 20 | | | | | | |
 | 4 | Writes | 3 | 5 | 20 | | | | | | |
 | 5 | Cache hits, 1 pod | 1 | 5 | 20 | | | | | | |
@@ -341,7 +341,7 @@ Grafana shows p50 **502 µs**, p95 **954 µs**, p99 **994 µs**, three perfectly
   spread evenly from 0 to 1 ms → p50 = 0.5 ms, p95 = 0.95 ms, p99 = 0.99 ms, **whatever the real values are**
 - 🪣 Like a weighing scale that only shows "under 1 kg": a 200 g and a 600 g packet both read "under 1 kg"
 
-**Fix (for later):** `management.metrics.distribution.minimum-expected-value.http.server.requests=50us` adds
+**Fix (applied after 1b):** `management.metrics.distribution.minimum-expected-value.http.server.requests=50us` adds
 smaller buckets.
 
 **Lesson:** a dashboard is only as precise as its buckets. If the numbers look suspiciously round, check the buckets.
@@ -400,18 +400,145 @@ runs out early (throttling), and the cleaner has more plates to wash (GC). 5 cus
 ## 2. DB reads
 **Question:** what happens when every request goes to Postgres?
 
-**Command:** `./perf/run.sh db-reads 20 1m`
+**Command:** `./perf/run.sh db-reads 20 1m` · **Run on:** 2027-01-02, 15:28–15:30, 7 GB cluster, after a 20 s warm-up
 
 **Path:** `GET /{random unknown code}` → Redis MISS → Postgres SELECT → 404.
 
-### Screenshots
-_coming_
+🆕 From this experiment on, Grafana latency has **50 µs buckets**, so sub-millisecond percentiles are real now (see the
+histogram trap in 1b).
 
-### Results
-_coming_
+### ⚡ Side by side with cache hits (experiment 1)
+| | Cache hits (exp 1) | **DB reads (exp 2)** |
+|---|---|---|
+| req/s (k6 avg) | 10,759 | **6,874** (−36%) |
+| Grafana peak | 14.2K | **7.03K** |
+| p50 (k6) | 0.34 ms | **0.64 ms** |
+| p95 (k6) | 1.34 ms | **3.1 ms** |
+| p99 (k6) | 52.7 ms | **69.3 ms** |
+| max | 576 ms | **120 ms** |
+| Peak CPU | 93–100% | **88–91%** |
+| CPU used by the pod (`usage_usec`) | +67.7 s | **+67.7 s** (same!) |
+| CPU per request (one pod) | ~220 µs | **~350 µs** (1.6×) |
+| New throttles | +433 of 1,011 (43%) | **+243 of 1,019 (24%)** |
+| Throttled time | +48.4 s | **+12.2 s** |
+| Hikari active (peak) | 0 | **1 / 4 / 1** |
+| GC pause per second | ~90 ms/s (first run) | **~47–62 ms/s** |
 
-### What it means
-_coming_
+**Prediction check**
+1. Lower than 10.8K? ✅ Yes, 6.9K
+2. Active connections at the peak? Only **1–4 of 5**, mostly 0 or 1. The pool was **never** the problem
+
+---
+
+### 🖥️ k6 summary
+![k6 exp 2](images/perf/02-k6.png)
+
+**Where to look**
+- `checks_succeeded` **100%**, `db-read 404` ✅. Every request really got a 404 (the code doesn't exist), which is
+  the expected answer, not an error
+- `http_req_failed` **0%**. k6 treats 404 as OK here because the script says so
+- `http_reqs` → **586,658 requests, 6,874/s**
+- `http_req_duration` → p50 **642 µs**, p95 **3.1 ms**, p99 **69.3 ms**, max 120 ms
+- `data_received` 247 MB. 404 bodies are bigger than the empty 302s from exp 1
+
+### 🖥️ CPU throttling counters (before → after)
+![cpu.stat before](images/perf/02-cpu-stat-before.png)
+![cpu.stat after](images/perf/02-cpu-stat-after.png)
+
+| Counter | Before | After | Change |
+|---|---|---|---|
+| `usage_usec` | 41.1 s | 108.8 s | **+67.7 s** |
+| `user_usec` | 35.5 s | 85.7 s | +50.2 s |
+| `system_usec` | 5.6 s | 23.1 s | **+17.5 s** |
+| `nr_periods` | 3,320 | 4,339 | +1,019 |
+| `nr_throttled` | 252 | 495 | **+243** |
+| `throttled_usec` | 13.8 s | 26.0 s | **+12.2 s** |
+
+**What it means**
+- "Before" is not zero: the **warm-up run** already used CPU. That's fine, we only look at the change
+- **Same CPU as exp 1 (+67.7 s), but 36% fewer requests** → each request now costs **~1.6× more CPU**
+  (Hibernate builds the query, JDBC talks to Postgres, Spring builds a 404 error body)
+- `system_usec` is **26%** of the CPU time. That's the kernel doing **network calls**: each request now makes two
+  trips (Redis, then Postgres) instead of one
+- **Fewer freezes** (24% of windows vs 43%) because threads spend part of each request **waiting for Postgres**,
+  not burning CPU. The quota runs out later in each window
+
+### 📊 Requests per second (by URL, status)
+![RPS by URL exp 2](images/perf/02-rps-by-url.png)
+- Only the green line: **`GET /{code}` 404**. Peak **7.03K req/s**, flat plateau 15:29–15:30
+- `POST /shorten` is 0. This scenario doesn't need any setup data
+
+### 📊 Latency p50 / p95 / p99 (server side, accurate now)
+![Latency exp 2](images/perf/02-latency.png)
+- p50 **~490 µs**, p95 **~1.43 ms**, p99 **~65 ms** at the plateau
+- The lines are **not** flat 0.5 / 0.95 / 0.99 any more. The 50 µs buckets fixed the trap ✅
+- **Server p95 1.43 ms vs k6 p95 3.1 ms:** the ~1.7 ms difference is time **outside** the controller. The request
+  waits in the network or in the Tomcat queue, or the pod is frozen by throttling before Spring starts its timer
+- p99 ~65 ms ≈ one throttle freeze plus a GC pause. Same story as exp 1
+
+### 📊 Tomcat threads
+![Tomcat exp 2](images/perf/02-tomcat-threads.png)
+- **Busy** peaks at **9 / 6 / 11** per pod (exp 1: 19). Hired 18–20, max 200
+- Threads are busy for longer (waiting on Postgres), but there are fewer requests per second, so it evens out
+
+### 📊 CPU usage
+![CPU exp 2](images/perf/02-cpu.png)
+- Peaks **87.6% / 91.4% / 91%**, just under the 100% line
+- "app process" and "whole machine" lines overlap: the JVM is the only thing in the container
+- Still **close to the limit**, so CPU is **still the bottleneck**, not Postgres
+
+### 📊 Hikari: time to get a connection
+![Hikari wait exp 2](images/perf/02-hikari-wait.png)
+
+**Where to look: the legend, not the big shapes**
+- **avg wait: 12–28 µs max.** Getting a connection is practically instant 🟢
+- **max wait: 69–82 ms.** One unlucky borrow per pod, most likely a thread that got **frozen by throttling** while
+  borrowing. The line stays flat for ~2 minutes after the test because Micrometer keeps a **max** for a rolling
+  2-minute window. It's one event, not a constant
+- **avg time held: ~0.3 ms max.** One SELECT keeps a connection for about **300 µs**
+
+### 📊 Hikari connections (radio channels)
+![Hikari connections exp 2](images/perf/02-hikari-connections.png)
+- **active**: max **1 / 4 / 1**, **idle** stays near 5, **PENDING 0** (nobody waited in line)
+- 🧮 **Little's Law:** ~2,300 req/s per pod × 0.3 ms held ≈ **0.7 connections busy on average**. 5 is plenty
+- 📡 Radio channels: 5 channels, but calls are so short that usually only one is talking at a time
+
+### 📊 JVM heap memory
+![Heap exp 2](images/perf/02-heap.png)
+- **Used** jumps between ~65 and ~105 MiB during the test (the **sawtooth**: GC cleans, it fills again)
+- **Committed** 127–132 MiB, flat. After the test, "used" slowly climbs: background work (metrics, tracing) makes
+  small garbage until the next GC
+
+### 📊 JVM threads
+![JVM threads exp 2](images/perf/02-jvm-threads.png)
+- **Live** 41–44, **blocked 0** ✅
+- **runnable** max 14, **timed-waiting** 29, **waiting** max 12. Threads waiting for Postgres replies show up as
+  runnable (in a socket read) or waiting, never blocked
+
+### 📊 GC pause time per second
+![GC exp 2](images/perf/02-gc.png)
+- "Allocation Failure" = the young generation is full → a quick **Copy** collection (SerialGC)
+- **47.5 / 62.2 / 55.4 ms per second** at the peak (5–6% of the time), similar to 1b
+- Fewer requests than exp 1, but each creates more objects (JDBC result, Hibernate, 404 body)
+
+### 📊 Requests per second by pod
+![RPS by pod exp 2](images/perf/02-rps-by-pod.png)
+**2.41K / 2.49K / 2.39K.** Even balance again ✅
+
+> ⚠️ No Terminal C (`kubectl top`) screenshot this time, so we don't have the **postgres** CPU. With ~7K simple
+> SELECTs/s on an indexed column it's normally small, and Hikari's PENDING 0 says Postgres kept up.
+
+### 🧠 What experiment 2 teaches
+1. **A cache miss costs ~1.6× the CPU of a hit,** so throughput drops by about a third (10.8K → 6.9K)
+2. **The bottleneck is still the app's 1 CPU,** not Postgres and not the pool: pending 0, active ≤ 4 of 5, CPU ~90%
+3. **Little's Law sizes the pool:** rate × hold time = 2,300/s × 0.3 ms ≈ 0.7 → a pool of 5 is plenty
+4. **Waiting on I/O reduces throttling:** threads that wait don't burn quota (24% vs 43% of windows)
+5. **Client latency ≠ server latency:** k6 p95 3.1 ms vs Grafana 1.43 ms. The gap is queueing + freezes outside
+   Spring's timer
+
+🍳 **Kitchen version:** before, every dosa was already on the counter (Redis). Now for each order the cook checks the
+counter, finds nothing, walks to the store room (Postgres) and comes back with "sorry, not on the menu" (404).
+The store room is never crowded (pool fine); the cook just does more walking per order, so fewer orders per hour.
 
 ---
 
