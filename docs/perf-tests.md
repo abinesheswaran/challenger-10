@@ -1006,6 +1006,7 @@ kubectl -n c10 get pods -l app=url-shortener -w   # window D
 | ~+45 s | 2 | HPA sees **126%** → adds pod #2 (`n6b8l`) |
 | ~+2 min | 3 | HPA sees **201%** → adds pod #3 (`x5m9h`) |
 | ~+3 min | 4 | HPA sees **218%** → adds pod #4 (`jp4ln`), ~45 s before k6 ends |
+| after k6 | 4 → 1 | CPU drops to 2%. After the 60 s scale-down window, HPA removes pods back to **1** (checked at +10 min: only `5cj6g` left, the oldest pod is kept) |
 
 **Prediction check**
 1. How long until 4 pods serve? **~3 minutes.** HPA added **one pod at a time**, about once a minute
