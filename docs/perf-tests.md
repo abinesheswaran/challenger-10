@@ -11,7 +11,7 @@ All tests run **k6 inside minikube** via `./perf/run.sh <scenario> <users> <dura
 | 2 | DB reads | 3 | 5 | 20 | 6,874 | 0.64 ms | 3.1 ms | 69.3 ms | 88–91% | Still app CPU: each miss costs ~1.6× CPU; pool idle (pending 0) |
 | 3 | DB reads, pool = 1 | 3 | 1 | 20 | 5,671 | 0.88 ms | 4.61 ms | 63.4 ms | 85–87% | Pool queue: PENDING up to 10, avg wait 1.9 ms |
 | 4 | Writes | 3 | 5 | 20 | 5,996 | 0.95 ms | 3.94 ms | 65.9 ms | 90–100% | App CPU again; COMMIT holds connections ~3× longer (pool hit 5/5) |
-| 5 | Cache hits, 1 pod | 1 | 5 | 20 | | | | | | |
+| 5 | Cache hits, 1 pod | 1 | 5 | 20 | 5,482 | 0.50 ms | 31.7 ms | 50.0 ms | 100% flat | One 1-CPU pod: 52% throttled, GC ~100 ms/s, queue before Tomcat |
 | 6 | HPA autoscaling | 1 → 4 | 5 | 20 | | | | | | |
 | 7 | 💥 Meltdown (not re-run) | 4 | 5 | 20 | 632 | 2.5 ms | 72 ms | 94 ms | n/a | Node overload from a log flood |
 
@@ -847,18 +847,138 @@ busier. Sometimes all 5 are in use and a cook waits, but the cooks (CPU) are sti
 ## 5. One pod vs three
 **Question:** do 3 pods give 3× the throughput of 1?
 
-**Setup:** `kubectl -n c10 scale deploy/url-shortener --replicas=1`
+**Command:**
+```
+kubectl -n c10 scale deploy/url-shortener --replicas=1
+./perf/run.sh cache-hits 5 20s     # warm-up
+./perf/run.sh cache-hits 20 1m
+```
+**Run on:** 2027-01-02, 16:09–16:10, 7 GB cluster. The surviving pod (`…5cj6g`) had already run experiment 4.
 
-**Command:** `./perf/run.sh cache-hits 20 1m`
+**Path:** same as exp 1. `GET /{code}` → Redis HIT → 302. But now **one pod gets all 20 users**.
 
-### Screenshots
-_coming_
+### ⚡ Side by side with 3 pods (experiment 1)
+| | 3 pods (exp 1) | **1 pod (exp 5)** |
+|---|---|---|
+| req/s (k6 avg) | 10,759 | **5,482** (51%, not 33%!) |
+| Grafana peak (total) | 14.2K | **5.92K** |
+| Per pod (Grafana peak) | ~4.7K | **5.92K** 😮 more per pod |
+| p50 (k6) | 0.34 ms | 0.50 ms |
+| p95 (k6) | 1.34 ms | **31.7 ms** (24× worse) 🚨 |
+| p99 (k6) | 52.7 ms | 50.0 ms (same) |
+| max | 576 ms | 95 ms |
+| Peak CPU | 93–100% | **100%, flat** |
+| Throttled windows | 43% | **52%** (highest so far) |
+| Tomcat busy (peak) | 19 per pod | **18**, hired grew 20 → 26 |
+| GC pause per second | ~90 ms/s (first run) | **87–107 ms/s** |
 
-### Results
-_coming_
+**Prediction check**
+1. A third (~3.6K)? ❌ **Half (5.5K).** One pod did **more** work than each of the 3 pods did
+2. p99? About the **same** (~50 ms). But **p95 exploded** from 1.3 ms to 32 ms
 
-### What it means
-_coming_
+---
+
+### 🖥️ Window C: `kubectl top pods` (before, then during)
+![top before](images/perf/05-top-before.png)
+![top during](images/perf/05-top-during.png)
+- Only **one** url-shortener left: 5m → **502m** (slow average, Grafana shows 100%)
+- **k6 351m**, **redis 28m** (up from 4m: ~5.5K GETs/s), postgres 6m (idle, cache hits never reach it)
+- Total ≈ **0.9 of 4 cores**. The node has lots of spare CPU, but the app can't use it: it's capped at **1 CPU**
+
+### 🖥️ k6 summary
+![k6 exp 5](images/perf/05-k6.png)
+- `cache-hit 302` ✅ 100%. **466,240 requests, 5,482/s**, 0% failed
+- p50 **495 µs** (fine), p95 **31.7 ms** (bad), p99 **50 ms**, max 95 ms
+- 🧮 **Little's Law:** 20 users ÷ 5,482/s = **3.6 ms** per round trip. k6 avg says 3.08 ms ✅
+
+### 🖥️ CPU throttling counters (before → after)
+![cpu.stat before](images/perf/05-cpu-stat-before.png)
+![cpu.stat after](images/perf/05-cpu-stat-after.png)
+
+| Counter | Before | After | Change |
+|---|---|---|---|
+| `usage_usec` | 144.5 s | 229.6 s | **+85.0 s** |
+| `system_usec` | 30.5 s | 55.2 s | +24.6 s |
+| `nr_periods` | 4,844 | 6,432 | +1,588 |
+| `nr_throttled` | 895 | 1,725 | **+830** |
+| `throttled_usec` | 65.3 s | 141.5 s | **+76.2 s** |
+
+**What it means**
+- ⚠️ +1,588 windows = ~159 s, longer than one run. The "before" was taken **before the warm-up**, so these
+  numbers include it. Fine for comparing shares, not totals
+- **52% of windows throttled**, the highest of all experiments. One core, all the work, always hitting the wall
+- "Before" is high (144 s) because this pod already did experiment 4
+
+### 📊 Requests per second (by URL, status)
+![RPS by URL exp 5](images/perf/05-rps-by-url.png)
+- `GET /{code}` 302 peaks at **5.92K**, then **slides down** to ~4.9K during the plateau
+- The slide matches GC going up (see below): more time cleaning, less serving
+- `POST /shorten` 2 req/s = k6 `setup()` (50 codes)
+
+### 📊 Latency p50 / p95 / p99 (server side) ⭐
+![Latency exp 5](images/perf/05-latency.png)
+- Server: p50 ≤ **307 µs**, p95 ≤ **3.41 ms**, p99 ≤ **48 ms**
+- **But k6 p95 = 31.7 ms!** The server says 3.4 ms. Where did **~28 ms** go?
+  - The request is **waiting before Spring's timer starts**: in the kernel's socket queue and Tomcat's accept queue
+  - While the single pod is **throttled** (52% of windows), nobody is accepting new requests, so they pile up at the door
+- 💡 **Lesson:** server-side latency can hide queueing. Always compare with the **client's** view (k6)
+
+### 📊 Tomcat threads
+![Tomcat exp 5](images/perf/05-tomcat-threads.png)
+- **Busy** peaks at **18** (nearly all 20 users in flight at once)
+- **Hired** grew **20 → 26**. Tomcat hired more escorts because requests were piling up. It stays at 26 after the test
+  (idle threads are kept for a while)
+
+### 📊 CPU usage
+![CPU exp 5](images/perf/05-cpu.png)
+- A **flat 100%** plateau. The most saturated pod of all the experiments
+- 3 pods in exp 1 had spiky 93–100%. Here there is zero spare time
+
+### 📊 Hikari: time to get a connection
+![Hikari wait exp 5](images/perf/05-hikari-wait.png)
+- Only the **setup() INSERTs** show up: avg wait 22 µs, held 130 µs, max 424 µs. Then nothing, since cache hits
+  don't use the DB
+- The flat yellow line is the 2-minute "max" window again
+
+### 📊 Hikari connections
+![Hikari connections exp 5](images/perf/05-hikari-connections.png)
+- Idle **5**, active **0**, pending **0**. The pool is asleep ✅
+
+### 📊 JVM heap memory
+![Heap exp 5](images/perf/05-heap.png)
+- Used **66–112 MiB**, with **deep, fast sawtooth** dips. Committed 121 MiB
+- One JVM now creates all the garbage for 5.5K req/s, so it fills up and gets cleaned faster
+
+### 📊 JVM threads
+![JVM threads exp 5](images/perf/05-jvm-threads.png)
+- Live up to **49** (more Tomcat threads), runnable up to **15**, timed-waiting 38, **blocked 0**
+
+### 📊 GC pause time per second ⭐
+![GC exp 5](images/perf/05-gc.png)
+- **87–107 ms per second** = the JVM is paused **~9–11%** of the time
+- The highest GC of all runs. One pod = ~1.3× the garbage per second of each exp-1 pod
+- SerialGC pauses **everything**, so requests wait. That's part of the p95 blow-up
+
+### 📊 Requests per second by pod
+![RPS by pod exp 5](images/perf/05-rps-by-pod.png)
+- One line = the same as the total: **5.92K** peak. No load balancing to see
+
+### 🧠 What experiment 5 teaches
+1. **3 pods ≠ 3× throughput.** 1 pod = 5.5K, 3 pods = 10.8K → only **~2×**
+   - With 3 pods, they **share minikube's 4 CPUs** with k6 and Redis, so each pod got less real CPU (4.7K vs 5.9K)
+   - With 1 pod, it has a whole core to itself, with no neighbours fighting over the machine
+   - **Scaling out only helps if the machine underneath has room**
+2. **Saturation hurts p95 first.** p50 was fine (0.5 ms), p95 went 1.3 → 32 ms. Queues grow where you can't see
+   them
+3. **Client vs server latency:** server p95 3.4 ms, client p95 31.7 ms. The queue before Tomcat is **invisible** to
+   Spring's metrics
+4. **GC grows with load per pod.** ~100 ms/s of stop-the-world pauses on one busy pod
+5. **Tomcat adapts** (hired 20 → 26), but more threads can't help when the CPU is at 100%
+
+🍳 **Kitchen version:** three small kitchens in one building share the same gas line (minikube's 4 CPUs). Close two
+of them and the last kitchen gets **full gas pressure**, so each burner cooks faster. But now all 20 customers queue
+at **one door**. Most still get served quickly, but the unlucky ones wait ~30 ms at the entrance, where the kitchen's
+own clock (Spring's timer) never sees them.
 
 ---
 
