@@ -10,7 +10,7 @@ All tests run **k6 inside minikube** via `./perf/run.sh <scenario> <users> <dura
 | 1b | Cache hits, fewer users | 3 | 5 | 5 | 14,028 | 0.20 ms | 0.32 ms | 0.64 ms | 82–85% | Not saturated: less throttling & GC → more throughput |
 | 2 | DB reads | 3 | 5 | 20 | 6,874 | 0.64 ms | 3.1 ms | 69.3 ms | 88–91% | Still app CPU: each miss costs ~1.6× CPU; pool idle (pending 0) |
 | 3 | DB reads, pool = 1 | 3 | 1 | 20 | 5,671 | 0.88 ms | 4.61 ms | 63.4 ms | 85–87% | Pool queue: PENDING up to 10, avg wait 1.9 ms |
-| 4 | Writes | 3 | 5 | 20 | | | | | | |
+| 4 | Writes | 3 | 5 | 20 | 5,996 | 0.95 ms | 3.94 ms | 65.9 ms | 90–100% | App CPU again; COMMIT holds connections ~3× longer (pool hit 5/5) |
 | 5 | Cache hits, 1 pod | 1 | 5 | 20 | | | | | | |
 | 6 | HPA autoscaling | 1 → 4 | 5 | 20 | | | | | | |
 | 7 | 💥 Meltdown (not re-run) | 4 | 5 | 20 | 632 | 2.5 ms | 72 ms | 94 ms | n/a | Node overload from a log flood |
@@ -691,18 +691,156 @@ faster cooks, it's **a few more ladles**. But not 200: Postgres has to wash ever
 ## 4. Writes
 **Question:** how expensive is an INSERT compared to a SELECT?
 
-**Command:** `./perf/run.sh writes 20 1m`
+**Command:**
+```
+kubectl apply -f infra/k8s/40-url-shortener.yaml      # pool back to 5
+kubectl -n c10 rollout status deploy/url-shortener
+./perf/run.sh writes 5 20s                             # warm-up
+./perf/run.sh writes 20 1m
+```
+**Run on:** 2027-01-02, 15:53–15:55, 7 GB cluster, fresh pods after a 20 s warm-up
 
-**Path:** `POST /shorten` with a JWT → validation → INSERT + COMMIT.
+**Path:** `POST /shorten` with a JWT → signature check → validation → generate code → INSERT + COMMIT → 200 JSON.
 
-### Screenshots
-_coming_
+### ⚡ Side by side with DB reads (experiment 2)
+| | DB reads (exp 2) | **Writes (exp 4)** |
+|---|---|---|
+| req/s (k6 avg) | 6,874 | **5,996** (−13%) |
+| Grafana peak | 7.03K | **6.13K** |
+| p50 (k6) | 0.64 ms | **0.95 ms** |
+| p95 (k6) | 3.1 ms | **3.94 ms** |
+| p99 (k6) | 69.3 ms | 65.9 ms (same, throttling) |
+| max | 120 ms | 85 ms |
+| Peak CPU | 88–91% | **90–100%** |
+| CPU per request (one pod) | ~350 µs | **~380 µs** |
+| New throttles | +243 of 1,019 (24%) | **+267 of 1,048 (25%)** |
+| Throttled time | +12.2 s | **+39.3 s** (3×) |
+| Hikari **avg time held** (peak) | ~0.3 ms | **0.75–1.1 ms** (~3×) |
+| Hikari active / PENDING (peak) | ≤ 4 / 0 | **5 / 5** (pool full at moments) |
+| Postgres CPU (`kubectl top`) | not captured | **~0.5 core** |
 
-### Results
-_coming_
+**Prediction check**
+1. Slower than reads? ✅ Yes, but only **13%** slower. Much closer than you'd guess
+2. Connection held longer? ✅ **~3× longer** (0.75–1.1 ms vs 0.3 ms). COMMIT has to wait for Postgres to write the
+   change to its log on disk
 
-### What it means
-_coming_
+---
+
+### 🖥️ Window C: `kubectl top pods` (before, then during) 🆕
+![top before](images/perf/04-top-before.png)
+![top during](images/perf/04-top-during.png)
+
+**Where to look: the CPU column** (`m` = millicores, 1000m = 1 core)
+
+| Pod | Before | During | Meaning |
+|---|---|---|---|
+| url-shortener ×3 | 7m each | **512m / 546m / 637m** | the app doing the work |
+| **postgres** | 6m | **495m** | ~half a core for ~6K INSERTs/s |
+| k6 | not running | **545m** | the load generator itself |
+| redis | 4m | 3m | writes don't touch Redis |
+| **auth-server** | 2m | **1m** 🤯 | JWT is checked **locally** with the cached public key (JWKS) |
+| grafana, prometheus, loki, alloy | 3–10m | 3–9m | observability is cheap |
+
+- Total ≈ **2.8 of minikube's 4 cores**. Safe, the laptop is fine 👍
+- Why only ~550m for the app when Grafana shows 90–100%? `kubectl top` **averages over a longer window** and includes
+  the ramp, so it looks lower
+- **auth-server at 1m** proves the resource-server design: the auth server is only needed once, to hand out the token
+  and the public key, not on every request
+
+### 🖥️ k6 summary
+![k6 exp 4](images/perf/04-k6.png)
+- `write 200` ✅ 100%. **509,920 requests, 5,996/s**, 0% failed
+- p50 **952 µs**, p95 **3.94 ms**, p99 **65.9 ms**, max 85 ms
+- `data_sent` **393 MB** (more than received, for the first time). Every request carries a **JWT** (~700 bytes) plus a
+  JSON body
+- 💾 Side effect: Postgres now has **~510K more rows**
+
+### 🖥️ CPU throttling counters (before → after)
+![cpu.stat before](images/perf/04-cpu-stat-before.png)
+![cpu.stat after](images/perf/04-cpu-stat-after.png)
+
+| Counter | Before | After | Change |
+|---|---|---|---|
+| `usage_usec` | 35.6 s | 100.5 s | **+64.9 s** |
+| `user_usec` | 32.4 s | 82.2 s | +49.7 s |
+| `system_usec` | 3.2 s | 18.3 s | +15.2 s |
+| `nr_periods` | 930 | 1,978 | +1,048 |
+| `nr_throttled` | 240 | 507 | **+267** |
+| `throttled_usec` | 12.7 s | 52.0 s | **+39.3 s** |
+
+**What it means**
+- ~**380 µs CPU per request**, just a bit more than a DB read (~350 µs). Reading JSON, checking the JWT signature and
+  building the entity costs about as much as the 404 error path did
+- `system_usec` is **23%** (reads: 26%). Slightly less network chatter per unit of work
+- **Throttled time 3× higher** than reads (39 s vs 12 s). Writes keep the CPU **busier** (90–100%), so more threads
+  are runnable when the quota runs out, and the pause is counted on more CPUs at once
+
+### 📊 Requests per second (by URL, status)
+![RPS by URL exp 4](images/perf/04-rps-by-url.png)
+- Only **`POST /shorten` 200**. Peak **6.13K**, a nice flat plateau ~6K
+
+### 📊 Latency p50 / p95 / p99 (server side)
+![Latency exp 4](images/perf/04-latency.png)
+- p50 up to **944 µs**, p95 up to **3.70 ms**, p99 ~**62 ms**
+- Server p95 (3.70) ≈ k6 p95 (3.94). Most of the time is now **inside** the app: waiting for COMMIT and for a
+  connection
+
+### 📊 Tomcat threads
+![Tomcat exp 4](images/perf/04-tomcat-threads.png)
+- Busy peaks **14 / 9 / 8**, hired 20–21, max 200. Same picture as reads
+
+### 📊 CPU usage
+![CPU exp 4](images/perf/04-cpu.png)
+- Peaks **97.4% / 100% / 90.2%**, back at the limit 🔥 and bumpy
+- The dips (60–70%) are moments when threads are waiting on Postgres COMMITs
+
+### 📊 Hikari: time to get a connection ⭐
+![Hikari wait exp 4](images/perf/04-hikari-wait.png)
+- **avg time held: 0.75–1.1 ms** peak. ~3× a SELECT. This is the **cost of a COMMIT**
+- **avg wait: 0.57–1.9 ms** peak. Sometimes threads had to wait for a free connection (exp 2: ~20 µs)
+- **max wait: 79–82 ms.** The usual "holder got frozen" case
+- The flat lines **before 15:53:30** are from the **warm-up** (2-minute max window)
+
+### 📊 Hikari connections (radio channels) ⭐
+![Hikari connections exp 4](images/perf/04-hikari-connections.png)
+- **active** reached **5 of 5** on every pod at moments, and **idle** dropped to **0**
+- **PENDING** peaks **5 / 3 / 0**. Short queues, then gone
+- 🧮 **Little's Law:** ~2,000 req/s × ~0.5–0.7 ms held ≈ **1–1.4 connections busy on average**. 5 is still fine,
+  but with less headroom than reads. A few extra freezes and the queue grows
+- 💡 A pool of 1 here would have hurt far more than in exp 3
+
+### 📊 JVM heap memory
+![Heap exp 4](images/perf/04-heap.png)
+- Used **48–96 MiB**, sawtooth ✅. Committed **104 MiB** (fresh pods)
+
+### 📊 JVM threads
+![JVM threads exp 4](images/perf/04-jvm-threads.png)
+- Live 42–43, **blocked 0**, runnable up to **16**, timed-waiting 33, waiting 12. Healthy
+
+### 📊 GC pause time per second
+![GC exp 4](images/perf/04-gc.png)
+- **34 / 42 / 56 ms/s** peak, similar to reads
+- New line: **CodeCache GC Threshold** (0 s). The JIT's compiled-code area got full and was cleaned. Harmless, it
+  happens after warm-up on fresh pods
+
+### 📊 Requests per second by pod
+![RPS by pod exp 4](images/perf/04-rps-by-pod.png)
+**2.03K / 2.04K / 2.18K.** Balanced ✅
+
+### 🧠 What experiment 4 teaches
+1. **Writes are only ~13% slower than reads here**
+   - Postgres COMMIT is fast on this setup (the "disk" is the Docker VM on an SSD)
+   - The app's 1 CPU is still the main limit, not Postgres (~0.5 core)
+2. **COMMIT makes connections busy ~3× longer** (0.3 → ~1 ms), so the pool fills up faster: active 5/5,
+   PENDING 5
+3. **Stateless JWT works:** auth-server used **1m** CPU while handling 6K authenticated requests/s
+4. **`kubectl top` is a slow average.** For peaks, use Grafana
+5. **On real hardware**, with disk fsync or replication, COMMIT can cost 5–10 ms. Then the pool size and Postgres
+   matter much more than here
+
+🍳 **Kitchen version:** a DB read is checking the register ("not on the menu"). A write is writing a new dish **into**
+the register and getting the manager to sign it (COMMIT). Signing takes ~3× longer, so the 5 pens (connections) are
+busier. Sometimes all 5 are in use and a cook waits, but the cooks (CPU) are still the slowest part.
 
 ---
 
