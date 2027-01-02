@@ -9,7 +9,7 @@ All tests run **k6 inside minikube** via `./perf/run.sh <scenario> <users> <dura
 | 1 | Cache hits | 3 | 5 | 20 | 10,759 | 0.34 ms | 1.34 ms | 52.7 ms | 93–100% | CPU limit (433 throttles) + SerialGC pauses |
 | 1b | Cache hits, fewer users | 3 | 5 | 5 | 14,028 | 0.20 ms | 0.32 ms | 0.64 ms | 82–85% | Not saturated: less throttling & GC → more throughput |
 | 2 | DB reads | 3 | 5 | 20 | 6,874 | 0.64 ms | 3.1 ms | 69.3 ms | 88–91% | Still app CPU: each miss costs ~1.6× CPU; pool idle (pending 0) |
-| 3 | DB reads, pool = 1 | 3 | 1 | 20 | | | | | | |
+| 3 | DB reads, pool = 1 | 3 | 1 | 20 | 5,671 | 0.88 ms | 4.61 ms | 63.4 ms | 85–87% | Pool queue: PENDING up to 10, avg wait 1.9 ms |
 | 4 | Writes | 3 | 5 | 20 | | | | | | |
 | 5 | Cache hits, 1 pod | 1 | 5 | 20 | | | | | | |
 | 6 | HPA autoscaling | 1 → 4 | 5 | 20 | | | | | | |
@@ -545,18 +545,146 @@ The store room is never crowded (pool fine); the cook just does more walking per
 ## 3. DB reads with a pool of 1
 **Question:** what if only one DB connection exists per pod?
 
-**Setup:** `kubectl -n c10 set env deploy/url-shortener SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=1`
+**Command:**
+```
+kubectl -n c10 set env deploy/url-shortener SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=1
+kubectl -n c10 rollout status deploy/url-shortener
+./perf/run.sh db-reads 5 20s     # warm-up
+./perf/run.sh db-reads 20 1m
+```
+**Run on:** 2027-01-02, 15:41–15:43, 7 GB cluster, fresh pods after a 20 s warm-up
 
-**Command:** `./perf/run.sh db-reads 20 1m`
+**Path:** same as exp 2. `GET /{random unknown code}` → Redis MISS → Postgres SELECT → 404. The only change is **1
+connection per pod instead of 5**.
 
-### Screenshots
-_coming_
+### ⚡ Side by side with pool = 5 (experiment 2)
+| | Pool 5 (exp 2) | **Pool 1 (exp 3)** |
+|---|---|---|
+| req/s (k6 avg) | 6,874 | **5,671** (−17%) |
+| Grafana peak | 7.03K | **6.03K** |
+| p50 (k6) | 0.64 ms | **0.88 ms** |
+| p95 (k6) | 3.1 ms | **4.61 ms** |
+| p99 (k6) | 69.3 ms | 63.4 ms (same, throttling dominates) |
+| max | 120 ms | 94 ms |
+| Peak CPU | 88–91% | **85–87%** |
+| CPU per request (one pod) | ~350 µs | **~420 µs** |
+| New throttles | +243 of 1,019 (24%) | **+146 of 961 (15%)** |
+| Hikari **PENDING** (peak) | 0 | **8 / 6 / 10** 🚨 |
+| Hikari **avg wait** (peak) | 12–28 µs | **1.5–1.9 ms** (~70× longer) |
+| Hikari active / idle | ≤ 4 / ~5 | **1 / 1** |
+| GC pause per second | 47–62 ms/s | 36–41 ms/s |
 
-### Results
-_coming_
+**Prediction check**
+1. Big drop or small? **Small: −17%.** Little's Law said only ~0.7 connections were busy on average, so one
+   connection is *almost* enough
+2. PENDING above 0? ✅ **Yes, up to 10 threads** standing in line for the single connection
 
-### What it means
-_coming_
+---
+
+### 🖥️ k6 summary
+![k6 exp 3](images/perf/03-k6.png)
+- **482,910 requests, 5,671/s**, 0% failed, all 404 ✅
+- p50 **879 µs**, p95 **4.61 ms**, p99 **63.4 ms**, max 94 ms
+- Every percentile up to p95 got worse. p99 barely changed, because it's still set by **throttling freezes**
+
+### 🖥️ CPU throttling counters (before → after)
+![cpu.stat before](images/perf/03-cpu-stat-before.png)
+![cpu.stat after](images/perf/03-cpu-stat-after.png)
+
+| Counter | Before | After | Change |
+|---|---|---|---|
+| `usage_usec` | 35.0 s | 103.0 s | **+68.0 s** |
+| `user_usec` | 29.5 s | 76.1 s | +46.6 s |
+| `system_usec` | 5.6 s | 27.0 s | **+21.4 s** |
+| `nr_periods` | 1,043 | 2,004 | +961 |
+| `nr_throttled` | 215 | 361 | **+146** |
+| `throttled_usec` | 7.5 s | 8.6 s | **+1.1 s** |
+
+**What it means**
+- "Before" is small because the pods were **new** (restarted by `set env`). It has startup + warm-up only
+- **Same CPU again (~68 s) but 17% fewer requests** → ~420 µs per request vs ~350 µs
+- Where did the extra CPU go? **`system_usec` went up** (21.4 s vs 17.5 s, now 31% of CPU). Threads waiting for the
+  connection are **parked and woken** by the kernel over and over. Waiting in line is not free
+- **Far less throttling** (15% of windows, 1.1 s vs 12.2 s): threads spend time **standing in line**, not using CPU,
+  so the quota lasts longer. Less throttling, but **not** more throughput. The queue is the new limit
+
+### 📊 Requests per second (by URL, status)
+![RPS by URL exp 3](images/perf/03-rps-by-url.png)
+- `GET /{code}` 404 peaks at **6.03K** (exp 2: 7.03K), and the plateau is **bumpier**: 5.3K–6K
+- `POST /shorten` **2 req/s**: that's k6 `setup()`, which creates 50 short codes before every scenario. Ignore it
+
+### 📊 Latency p50 / p95 / p99 (server side)
+![Latency exp 3](images/perf/03-latency.png)
+- p50 up to **872 µs** (exp 2: ~490 µs), p95 up to **4.28 ms** (exp 2: 1.43 ms, **3×**), p99 ~64 ms (same)
+- This time the **server** p95 grew too. The waiting happens **inside** the request, in Hikari's line, so Spring's
+  timer sees it
+
+### 📊 Tomcat threads
+![Tomcat exp 3](images/perf/03-tomcat-threads.png)
+- **Busy** peaks at **13 / 8 / 14** (exp 2: 9 / 6 / 11)
+- More threads busy for the same number of users: many of them are **just waiting** for the connection
+
+### 📊 CPU usage
+![CPU exp 3](images/perf/03-cpu.png)
+- **85–87%** peak (exp 2: 88–91%). Slightly lower: the CPU has a bit of spare time because work is stuck in the line
+
+### 📊 Hikari: time to get a connection ⭐ the key panel
+![Hikari wait exp 3](images/perf/03-hikari-wait.png)
+
+**Where to look: the legend**
+- **avg wait: up to 1.5–1.9 ms.** In exp 2 it was 12–28 **µs**. Borrowing a connection went from instant to
+  "wait your turn" 🚨
+- **max wait: 75–93 ms.** The unlucky one who stood behind a **frozen** holder (throttling or GC)
+- **avg time held: ~160–180 µs.** The SELECT itself is still quick
+- ⚠️ The flat 62–76 ms lines **before 15:40:30** are from the **warm-up run**. Micrometer keeps the max for
+  2 minutes, then drops it (the dip at 15:40:45)
+
+### 📊 Hikari connections (radio channels) ⭐
+![Hikari connections exp 3](images/perf/03-hikari-connections.png)
+- **active** max 1, **idle** max 1. There is only one connection, so it's either in use or free
+- **PENDING** peaks at **8 / 6 / 10**: up to 10 threads waiting in line for one connection
+- 🧮 **Little's Law:** ~1,900 req/s × ~0.17 ms held ≈ **0.33 busy on average**. So why a line?
+  - Requests don't arrive evenly, they come in **bursts**
+  - When the holder is **frozen** (a throttle or GC pause), the connection is stuck and everyone piles up behind it
+  - With 5 connections, a frozen holder blocks only 1 of 5. With 1, it blocks **everyone**
+- 📡 Radio channels: one channel for the whole team. Each call is short, but if one person keeps the button pressed
+  while they pause, everyone else waits
+
+### 📊 JVM heap memory
+![Heap exp 3](images/perf/03-heap.png)
+- Used **67–99 MiB**, sawtooth ✅. Committed **108–109 MiB** (exp 2: ~130), because fresh pods haven't grown yet
+
+### 📊 JVM threads
+![JVM threads exp 3](images/perf/03-jvm-threads.png)
+- Live 41–43, **blocked 0**. Even with 10 threads in line, **blocked** stays 0!
+  - Hikari makes waiting threads **park** (they show as `waiting` / `timed-waiting`)
+  - `blocked` only counts threads stuck on a Java `synchronized` lock
+- `timed-waiting` up to 32, `waiting` up to 12. The line is hiding here
+- 💡 Lesson: "blocked 0" does **not** mean "nobody is waiting". Check the pool's PENDING
+
+### 📊 GC pause time per second
+![GC exp 3](images/perf/03-gc.png)
+- **36–41 ms/s** (exp 2: 47–62). Fewer requests per second → less garbage → less GC
+
+### 📊 Requests per second by pod
+![RPS by pod exp 3](images/perf/03-rps-by-pod.png)
+**2.12K / 2.02K / 1.89K.** Balanced, ~400 less per pod than exp 2.
+
+> ⚠️ No Terminal C (`kubectl top`) screenshot again, so there's no Postgres CPU. With one connection per pod, Postgres
+> gets at most 3 queries at a time. It was the least busy it has been.
+
+### 🧠 What experiment 3 teaches
+1. **A too-small pool makes a queue:** PENDING 0 → 10, avg wait 20 µs → 1.9 ms, throughput −17%
+2. **The damage was small only because queries are tiny (~0.2 ms).** With a 10 ms query, one connection could give
+   at most ~100 req/s per pod
+3. **Average use ≠ enough.** Little's Law said 0.33 on average, but bursts and pauses need **headroom**
+4. **Waiting in line still costs CPU** (more `system_usec` from parking/waking threads)
+5. **Less throttling isn't always good news.** Here it only meant threads were idle in the line
+6. **Where to look for pool problems:** Hikari **PENDING** and **avg wait**. Not CPU, and not "blocked threads"
+
+🍳 **Kitchen version:** 4 burners, but only **one ladle** for the batter. Each scoop takes a second, so it mostly
+works. Then a cook holding the ladle answers the phone (a freeze), and 10 cooks stand around waiting. The fix isn't
+faster cooks, it's **a few more ladles**. But not 200: Postgres has to wash every one of them.
 
 ---
 
