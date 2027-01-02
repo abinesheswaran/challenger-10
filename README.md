@@ -4,6 +4,7 @@ A holiday project to learn **Spring Boot internals end to end** by building a UR
 then running, observing, load testing and breaking it on Kubernetes.
 
 📖 **The full story, from startup to traces:** [docs/spring-boot-journey.md](docs/spring-boot-journey.md)
+🧪 **Every load test with screenshots:** [docs/perf-tests.md](docs/perf-tests.md)
 
 ---
 

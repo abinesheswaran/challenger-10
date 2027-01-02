@@ -1,0 +1,384 @@
+# Performance Tests 🧪
+
+All tests run **k6 inside minikube** via `./perf/run.sh <scenario> <users> <duration>`.
+3 app pods, 1 CPU limit each, Hikari pool 5, logs at WARN, unless a section says otherwise.
+
+## 📊 Comparison (fill in as we go)
+| # | Experiment | Pods | Pool | Users | req/s | p50 | p95 | p99 | Peak app CPU | Bottleneck |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | Cache hits | 3 | 5 | 20 | 10,867 | 0.34 ms | 1.35 ms | 54.3 ms | ~100% | CPU limit (517 throttles) + SerialGC pauses |
+| 1b | Cache hits, fewer users | 3 | 5 | 5 | | | | | | |
+| 2 | DB reads | 3 | 5 | 20 | | | | | | |
+| 3 | DB reads, pool = 1 | 3 | 1 | 20 | | | | | | |
+| 4 | Writes | 3 | 5 | 20 | | | | | | |
+| 5 | Cache hits, 1 pod | 1 | 5 | 20 | | | | | | |
+| 6 | HPA autoscaling | 1 → 4 | 5 | 20 | | | | | | |
+| 7 | 💥 Meltdown (not re-run) | 4 | 5 | 20 | 632 | 2.5 ms | 72 ms | 94 ms | n/a | Node overload from a log flood |
+
+## 🪟 Setup used for every test
+| Window | Command | Shows |
+|---|---|---|
+| A | `./infra/k8s/port-forward.sh` | Doors to Grafana / Prometheus |
+| B | `./perf/run.sh ...` | k6 summary |
+| C | `while true; do clear; kubectl -n c10 top pods; sleep 2; done` | Live CPU / memory per pod |
+| D | `kubectl -n c10 exec deploy/url-shortener -- cat /sys/fs/cgroup/cpu.stat` | CPU throttling counters (before / after) |
+| Browser | http://localhost:3001/d/url-shortener | All panels |
+
+## 📖 How to read the numbers
+- **req/s** = throughput (dosas per second)
+- **p50 / p95 / p99** = line up 100 requests by duration: #50 is normal, #99 is the unlucky one
+- **nr_throttled** = how many 100 ms windows the pod used up its CPU quota and had to pause
+
+---
+
+## 1. Cache hits (baseline)
+**Question:** how fast can we go when every answer comes from Redis?
+
+**Command:** `./perf/run.sh cache-hits 20 1m`
+
+**Path:** `GET /{code}` → Redis HIT → 302. No Postgres.
+
+**Run on:** 2027-01-02, 13:31–13:33. Tracing (10%), Tempo, Loki and Alloy were running.
+
+### ⚡ Summary
+| req/s (k6 avg) | req/s (Grafana peak) | p50 | p95 | p99 | max | Errors | Bottleneck |
+|---|---|---|---|---|---|---|---|
+| 10,867 | 14.2K | 0.34 ms | 1.35 ms | 54.3 ms | 901 ms | 0% | CPU limit → throttling, plus GC pauses |
+
+---
+
+### 🖥️ Window B: the k6 summary
+![k6 summary](images/perf/01-k6.png)
+
+**Where to look**
+- `http_reqs` → **929,177 requests, 10,867/s**. Throughput
+- `http_req_duration` → `p(50)`, `p(95)`, `p(99)`, `max`. Latency as the **client** felt it
+- `http_req_failed` → **0.00%**. No errors
+- `checks_succeeded` → 100%: every answer was the expected 302
+- `vus_max 20` → 20 virtual users
+
+**What it means**
+- Half the requests took under **0.34 ms**, 95% under **1.35 ms**, but the unlucky 1% took **54 ms**
+- A p99 that's **160× the p50** is the fingerprint of **pauses** (throttling and GC, see below), not slow code
+- ⚠️ The k6 average (10.9K/s) **includes the 15 s ramp-up and 10 s ramp-down**, so it's lower than the peak in Grafana (14.2K/s)
+
+---
+
+### 🖥️ Window C: `kubectl top pods`
+![kubectl top](images/perf/01-top.png)
+
+**Where to look:** the `CPU(cores)` column. `1000m` = 1 full core = our limit
+
+**What we saw**
+- `url-shortener` pods: **317–335m**. Lower than the Grafana CPU panel (~100%), because `top` is an **average over the
+  last ~15–60 s** and this was taken near the end of the test. Grafana is the better source for peaks
+- `k6`: **718m**. The load generator is close to **its own 1-CPU limit**. If it reaches it, k6 becomes the bottleneck
+- `redis` 65m, `tempo` 63m (receiving traces), `postgres` 7m (idle: no DB work in this test ✅)
+- Memory: ~474–535Mi per app pod (limit 768Mi)
+
+---
+
+### 🖥️ Window D: CPU throttling counters (`cpu.stat`, before → after)
+![cpu.stat](images/perf/01-cpu-stat.png)
+
+| Counter | Before | After | Change | Meaning |
+|---|---|---|---|---|
+| `usage_usec` | 44.6 s | 179.5 s | **+135 s** | CPU time used by the pod |
+| `nr_periods` | 29,322 | 33,796 | +4,474 | 100 ms windows where the pod wanted CPU |
+| `nr_throttled` | 72 | 589 | **+517** | windows where the quota ran out → **forced pause** |
+| `throttled_usec` | 5.9 s | 26.4 s | **+20.6 s** | total time spent paused |
+
+**What it means**
+- The pod was frozen **517 times**, for **~40 ms each** on average (20.6 s ÷ 517)
+- 40 ms of pause ≈ our **p99 of 54 ms**. Requests that arrive during a freeze wait for the next window 🎯
+- This is the **gas quota** from the kitchen analogy: 100 ms of CPU per 100 ms window, used up early, then everyone waits
+
+ℹ️ `kubectl exec deploy/...` picks one pod; the other two behave the same.
+
+---
+
+### 📊 Grafana panel 1: Requests per second (by URL, status)
+![RPS by URL](images/perf/01-rps-by-url.png)
+
+**Where to look:** the green line `GET /{code} 302`, and the **Max** column in the legend
+
+**What we saw:** a ramp (13:31:45), a plateau at **~14K req/s**, then a ramp-down. `POST /shorten 200` stays at 0
+(the 50 setup writes are too few to show up).
+
+**What it means:** every request was a successful redirect. The shape matches k6's plan: 15 s up, 1 min steady, 10 s down.
+
+---
+
+### 📊 Grafana panel 2: Latency p50 / p95 / p99
+![Latency](images/perf/01-latency.png)
+
+**Where to look:** three lines. Green p50, yellow p95, blue p99
+
+**What we saw**
+- p50 ≈ **0.5 ms** and p95 ≈ **1 ms**, flat the whole time
+- p99 starts at **57 ms** and drops to **~1 ms** by the end
+
+**What it means**
+- The start is the worst because the pods had **just restarted**: a cold JVM (the JIT compiler is still optimising),
+  a growing heap (more GC), and the ramp-up burst all at once
+- This is **server-side** time (inside Spring). k6's numbers also include the network and k6 itself, so they're a bit higher
+- **Lesson:** always **warm up** before measuring, or the first minute lies to you
+
+---
+
+### 📊 Grafana panel 3: Tomcat threads (escorts)
+![Tomcat threads](images/perf/01-tomcat-threads.png)
+
+**Where to look**
+- `max` → the ceiling, **200**
+- `current (hired)` → threads that exist
+- `busy` → threads working on a request **right now**
+
+**What we saw:** max 200 · hired went **10 → 20–21** · busy peaked at **7–12**.
+
+**What it means**
+- 20 users → Tomcat hired ~20 threads (one per connection), nowhere near 200
+- Only 7–12 were **busy** at any instant. The rest were waiting for the next request to arrive over the network
+- After the test, the hired threads stay around for reuse (cheaper than creating new ones)
+- **Threads were not the bottleneck.** More threads wouldn't help: the burners (CPU) were full, not the cooks
+
+---
+
+### 📊 Grafana panel 4: CPU usage
+![CPU](images/perf/01-cpu.png)
+
+**Where to look:** `app process` lines. **100% = 1 core = the pod's limit** (the JVM sees only 1 CPU inside the container)
+
+**What we saw:** all three pods jumped to **95–100%** during the test and dropped to ~1–2% after.
+
+**What it means:** **this is the bottleneck.** The pods used their full quota → throttling (Window D) → the p99 pauses.
+To go faster: a higher CPU limit, more pods, or less work per request.
+
+---
+
+### 📊 Grafana panel 5: Hikari connections (radio channels)
+![Hikari connections](images/perf/01-hikari-connections.png)
+
+**Where to look:** `active` (in use), `idle` (ready), `PENDING` (threads waiting for one)
+
+**What we saw:** idle **5**, active **0**, pending **0** for the whole test.
+
+**What it means:** **Postgres was never touched.** Every answer came from Redis. This is the cache working ✅
+
+---
+
+### 📊 Grafana panel 6: Hikari, time to get a connection
+![Hikari wait](images/perf/01-hikari-wait.png)
+
+**Where to look:** `avg wait`, `max wait`, `avg time held`
+
+**What we saw:** small values right at the start (max wait 2.79 ms, held up to 8.88 ms), then flat lines, then 0.
+
+**What it means**
+- Those values come from k6's **`setup()`**, which creates 50 short URLs (50 INSERTs) before the test. Not from the cache hits
+- "max" metrics keep their value for a **~2-minute rolling window**. That's why a single early event shows up as a
+  **flat line** that lasts 2 minutes and then disappears
+
+---
+
+### 📊 Grafana panel 7: JVM heap memory
+![Heap](images/perf/01-heap.png)
+
+**Where to look**
+- `used` → memory holding objects right now
+- `committed` → memory the JVM has reserved from the OS
+
+**What we saw**
+- Before the test: a **sawtooth** of 40 → 56 MiB. Objects pile up, GC cleans, it drops, and it repeats 🪚
+- During the test: used up to **~108 MiB**; committed grew **66 → 119–130 MiB**
+- After: committed stays high, and the sawtooth continues more slowly
+
+**What it means**
+- Every request creates short-lived objects (strings, headers, the response). The sawtooth is **normal and healthy**
+- Under load the JVM asks the OS for more heap and **keeps it** (giving it back is expensive)
+- No memory leak: after GC, used drops back down each time
+
+---
+
+### 📊 Grafana panel 8: JVM threads (all kinds)
+![JVM threads](images/perf/01-jvm-threads.png)
+
+**Where to look:** `live` (total), and the states: `runnable`, `timed-waiting`, `waiting`, `blocked`
+
+**What we saw**
+- Live threads **28 → 40–44**. Tomcat's +10 workers, plus Lettuce (Redis), Hikari and the OpenTelemetry exporter
+- `runnable` 8–10 · `timed-waiting` ~29 · `waiting` 3–12 · **`blocked` 0**
+
+**What it means**
+- `timed-waiting` = idle threads sleeping with a timeout (pool threads waiting for work). Normal
+- **`blocked` = 0** means no thread was stuck waiting for a lock. No contention in our code ✅
+- The thread count is small. This app is **CPU-bound, not thread-bound**
+
+---
+
+### 📊 Grafana panel 9: GC pause time per second
+![GC](images/perf/01-gc.png)
+
+**Where to look:** the height of each line = milliseconds **per second** that the JVM was **frozen** cleaning memory
+
+**What we saw:** `Allocation Failure` pauses up to **~90 ms per second** on all three pods during the test.
+
+**What it means**
+- 90 ms/s = the app was paused **~9% of the time** for garbage collection 🧹
+- "Allocation Failure" = the young generation filled up, so a **minor GC** ran (normal under load, just frequent)
+- 🔍 We checked: with only **1 CPU**, the JVM picked **SerialGC** by itself (`UseSerialGC = true {ergonomic}`,
+  collectors `Copy` + `MarkSweepCompact`). Serial = one thread cleans while **everything stops**
+- So p99 has **two** causes: CPU throttling **and** stop-the-world GC pauses
+- Possible fixes: bigger young generation, 2 CPUs (the JVM then picks G1), or fewer allocations per request
+
+---
+
+### 📊 Grafana panel 10: Requests per second by pod (load balancing)
+![RPS by pod](images/perf/01-rps-by-pod.png)
+
+**Where to look:** one line per pod, and the **Max** column
+
+**What we saw:** **4.80K, 4.88K, 4.64K** req/s. Three almost identical lines.
+
+**What it means:** the Kubernetes Service spread the traffic **evenly** across the 3 pods ⚖️
+(about 14.3K total = the peak in panel 1).
+
+---
+
+### 🧠 What experiment 1 teaches
+1. **The bottleneck is CPU.** Pods at 100% of their 1-core limit; threads (7–12 busy of 200) and DB connections (0 of 5) were idle
+2. **p99 ≫ p50 comes from pauses**, not slow code: **517 throttling freezes** (~40 ms each) plus **SerialGC** stops
+3. **The cache works:** zero DB connections used
+4. **Load balancing works:** ~4.8K req/s per pod
+5. **Warm up first:** the first minute after a restart has the worst p99
+
+### 🤔 Compared with earlier runs
+On 2026-12-29/31, the same test gave **~15K req/s** (k6 avg). Today it's **10.9K**. What changed since then:
+- **Tracing** is on: every request now creates observations/spans (10% are exported to Tempo)
+- **Tempo, Loki and Alloy** now run on the same node
+- k6 itself was at **718m of its 1 CPU**
+
+So part of the drop is the **cost of observability**. We can measure it exactly with an extra run with tracing
+switched off (optional experiment 1c).
+
+---
+
+## 1b. Cache hits with 5 users
+**Question:** do 4× fewer users give 4× less throughput?
+
+**Command:** `./perf/run.sh cache-hits 5 1m`
+
+### Screenshots
+_coming_
+
+### Results
+_coming_
+
+### What it means
+_coming_
+
+---
+
+## 2. DB reads
+**Question:** what happens when every request goes to Postgres?
+
+**Command:** `./perf/run.sh db-reads 20 1m`
+
+**Path:** `GET /{random unknown code}` → Redis MISS → Postgres SELECT → 404.
+
+### Screenshots
+_coming_
+
+### Results
+_coming_
+
+### What it means
+_coming_
+
+---
+
+## 3. DB reads with a pool of 1
+**Question:** what if only one DB connection exists per pod?
+
+**Setup:** `kubectl -n c10 set env deploy/url-shortener SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=1`
+
+**Command:** `./perf/run.sh db-reads 20 1m`
+
+### Screenshots
+_coming_
+
+### Results
+_coming_
+
+### What it means
+_coming_
+
+---
+
+## 4. Writes
+**Question:** how expensive is an INSERT compared to a SELECT?
+
+**Command:** `./perf/run.sh writes 20 1m`
+
+**Path:** `POST /shorten` with a JWT → validation → INSERT + COMMIT.
+
+### Screenshots
+_coming_
+
+### Results
+_coming_
+
+### What it means
+_coming_
+
+---
+
+## 5. One pod vs three
+**Question:** do 3 pods give 3× the throughput of 1?
+
+**Setup:** `kubectl -n c10 scale deploy/url-shortener --replicas=1`
+
+**Command:** `./perf/run.sh cache-hits 20 1m`
+
+### Screenshots
+_coming_
+
+### Results
+_coming_
+
+### What it means
+_coming_
+
+---
+
+## 6. Autoscaling (HPA)
+**Question:** how fast does Kubernetes add pods, and what do users feel meanwhile?
+
+**Setup:** `kubectl apply -f infra/k8s/60-hpa.yaml` (wait until REPLICAS = 1)
+
+**Command:** `./perf/run.sh cache-hits 20 3m` · Window D: `kubectl -n c10 get hpa url-shortener -w`
+
+### Screenshots
+_coming_
+
+### Results
+_coming_
+
+### What it means
+_coming_
+
+---
+
+## 7. 💥 Meltdown: load test with INFO logs (not re-run, on purpose)
+**What happened (2027-01-02):** k6 ran `cache-hits 20 3m` while app logs were at INFO.
+```
+thousands of log lines/sec → Alloy → Loki, plus 4 app pods
+→ node load average 26 → CoreDNS, API server and metrics-server restarted
+→ app pods: UnknownHostException: postgres → crashed at startup → restart loop
+```
+| req/s | p50 | p95 | p99 | max |
+|---|---|---|---|---|
+| 632 | 2.5 ms | 72 ms | 94 ms | 2 min 4 s |
+
+**Lesson:** logs are load too. A cascading failure starts in one place (logging) and ends somewhere
+unrelated (DNS → database connection). Keep logs at WARN under load, and watch the node, not just the app.
