@@ -7,6 +7,7 @@ All tests run **k6 inside minikube** via `./perf/run.sh <scenario> <users> <dura
 | # | Experiment | Pods | Pool | Users | req/s | p50 | p95 | p99 | Peak app CPU | Bottleneck |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 1 | Cache hits | 3 | 5 | 20 | 10,867 | 0.34 ms | 1.35 ms | 54.3 ms | ~100% | CPU limit (517 throttles) + SerialGC pauses |
+| 1a | Cache hits, re-run (7 GB) | 3 | 5 | 20 | 10,759 | 0.34 ms | 1.34 ms | 52.7 ms | 93–100% | Same as 1: memory was not the cause |
 | 1b | Cache hits, fewer users | 3 | 5 | 5 | | | | | | |
 | 2 | DB reads | 3 | 5 | 20 | | | | | | |
 | 3 | DB reads, pool = 1 | 3 | 1 | 20 | | | | | | |
@@ -86,11 +87,14 @@ All tests run **k6 inside minikube** via `./perf/run.sh <scenario> <users> <dura
 | `usage_usec` | 44.6 s | 179.5 s | **+135 s** | CPU time used by the pod |
 | `nr_periods` | 29,322 | 33,796 | +4,474 | 100 ms windows where the pod wanted CPU |
 | `nr_throttled` | 72 | 589 | **+517** | windows where the quota ran out → **forced pause** |
-| `throttled_usec` | 5.9 s | 26.4 s | **+20.6 s** | total time spent paused |
+| `throttled_usec` | 5.9 s | 26.4 s | **+20.6 s** | paused time, **added up over every CPU** the pod was using |
 
 **What it means**
-- The pod was frozen **517 times**, for **~40 ms each** on average (20.6 s ÷ 517)
-- 40 ms of pause ≈ our **p99 of 54 ms**. Requests that arrive during a freeze wait for the next window 🎯
+- The pod was frozen **517 times**. Each freeze lasts until the next 100 ms window starts, so **up to ~75 ms**
+- ⚠️ Don't divide 20.6 s by 517: `throttled_usec` counts the pause **on each CPU** the pod's threads were queued on
+  (up to 4 here), so one 20 ms freeze on 4 CPUs is recorded as 80 ms. 20.6 s ÷ 517 = 40 ms is an upper bound per
+  freeze; the real wall-clock pause is somewhere between ~10 and 40 ms
+- Pauses of tens of ms match our **p99 of 54 ms**. Requests that arrive during a freeze wait for the next window 🎯
 - This is the **gas quota** from the kitchen analogy: 100 ms of CPU per 100 ms window, used up early, then everyone waits
 
 ℹ️ `kubectl exec deploy/...` picks one pod; the other two behave the same.
@@ -247,7 +251,7 @@ To go faster: a higher CPU limit, more pods, or less work per request.
 
 ### 🧠 What experiment 1 teaches
 1. **The bottleneck is CPU.** Pods at 100% of their 1-core limit; threads (7–12 busy of 200) and DB connections (0 of 5) were idle
-2. **p99 ≫ p50 comes from pauses**, not slow code: **517 throttling freezes** (~40 ms each) plus **SerialGC** stops
+2. **p99 ≫ p50 comes from pauses**, not slow code: **517 throttling freezes** (tens of ms each) plus **SerialGC** stops
 3. **The cache works:** zero DB connections used
 4. **Load balancing works:** ~4.8K req/s per pod
 5. **Warm up first:** the first minute after a restart has the worst p99
@@ -260,6 +264,96 @@ On 2026-12-29/31, the same test gave **~15K req/s** (k6 avg). Today it's **10.9K
 
 So part of the drop is the **cost of observability**. We can measure it exactly with an extra run with tracing
 switched off (optional experiment 1c).
+
+---
+
+## 1a. Cache hits, re-run on a healthy cluster
+**Why a re-run?** Right after experiment 1, minikube froze: it was capped at **5 GB** and had reached **4.7 GB**
+(Tempo, Loki and Alloy had been added). We recreated it with **7 GB** (same 4 CPUs) and ran the same test again,
+to check whether memory pressure had been slowing us down.
+
+**Command:** `./perf/run.sh cache-hits 20 1m` · **Run on:** 2027-01-02, 14:56–14:58, minikube at ~4.1 of 7 GB
+
+### ⚡ Side by side
+| | Exp 1 (5 GB, nearly full) | Exp 1a (7 GB, healthy) |
+|---|---|---|
+| req/s (k6 avg) | 10,867 | **10,759** |
+| Grafana peak | 14.2K | 14.2K |
+| p50 / p95 / p99 | 0.34 / 1.35 / 54.3 ms | 0.34 / 1.34 / 52.7 ms |
+| max | 901 ms | 576 ms |
+| Per pod | 4.80K / 4.88K / 4.64K | 4.69K / 4.64K / 4.91K |
+| Peak CPU | 95–100% | 93–100% |
+| New throttles | +517 | +433 |
+
+**Verdict:** practically **identical**. Memory pressure was **not** why we're at ~10.8K instead of ~15K.
+Only the worst request got better (901 → 576 ms). The remaining suspect is the observability added to the app
+(experiment 1c will test it).
+
+### 🖥️ k6 summary
+![k6 1a](images/perf/01a-k6.png)
+921,013 requests · **10,759/s** · 0% failed · p99 **52.7 ms**.
+
+### 🖥️ CPU throttling counters (before → after)
+![cpu.stat before](images/perf/01a-cpu-stat-before.png)
+![cpu.stat after](images/perf/01a-cpu-stat-after.png)
+
+| Counter | Before | After | Change |
+|---|---|---|---|
+| `nr_periods` | 6,211 | 7,222 | +1,011 windows (~101 s of activity) |
+| `nr_throttled` | 50 | 483 | **+433 freezes** |
+| `throttled_usec` | 0.4 s | 48.8 s | +48.4 s (summed over the CPUs) |
+
+**What it means:** **433 of 1,011 windows (43%) ended in a freeze.** Nearly every other 100 ms, the pod used up
+its 1-core quota early and had to wait. This pod was only ~5 minutes old (fresh cluster), so these counters are
+almost purely this test.
+
+### 📊 Requests per second (by URL, status)
+![RPS by URL 1a](images/perf/01a-rps-by-url.png)
+Same shape as experiment 1: ramp → **14.2K plateau** → ramp-down. Only `GET /{code} 302`.
+
+### 📊 Latency p50 / p95 / p99
+![Latency 1a](images/perf/01a-latency.png)
+p50 ~0.5 ms, p95 ~1 ms. **p99 again starts high (53.6 ms) and falls to ~1 ms.** The pods were freshly started,
+so this is the **cold-JVM warm-up** again. Two runs showing the same pattern means it's real, not bad luck.
+
+### 📊 Tomcat threads
+![Tomcat 1a](images/perf/01a-tomcat-threads.png)
+Hired 10 → **18–21**, busy peak **19** on one pod for a moment at the start (the ramp-up burst on a cold pod),
+then 1–6. Max stays 200. Threads are still not the bottleneck.
+
+### 📊 CPU usage
+![CPU 1a](images/perf/01a-cpu.png)
+**93–100%** on all three pods. Same bottleneck: the 1-core limit.
+
+### 📊 Hikari: time to get a connection
+![Hikari wait 1a](images/perf/01a-hikari-wait.png)
+One pod shows **avg time held 77 ms** at 14:56:45. That's k6's `setup()` creating 50 URLs on a **brand-new pod**:
+the first INSERTs on a cold JVM are slow (connection warm-up, Hibernate preparing its first statements, JIT).
+Then nothing, because cache hits don't use the DB.
+
+### 📊 Hikari connections
+![Hikari connections 1a](images/perf/01a-hikari-connections.png)
+Idle 5, active 0, pending 0. No DB work ✅
+
+### 📊 JVM heap memory
+![Heap 1a](images/perf/01a-heap.png)
+Used rose to **80–114 MiB** during the test; committed grew **66 → 122–128 MiB** and stayed there. After the test,
+"used" keeps climbing slowly: almost nothing is allocated now, so GC has no reason to run yet (the next sawtooth
+drop comes later).
+
+### 📊 JVM threads
+![JVM threads 1a](images/perf/01a-jvm-threads.png)
+Live **28 → 38–43**, runnable up to 13, **blocked 0**. Same picture as experiment 1.
+
+### 📊 Requests per second by pod
+![RPS by pod 1a](images/perf/01a-rps-by-pod.png)
+**4.69K / 4.64K / 4.91K.** Even load balancing.
+
+### 🧠 What 1a teaches
+1. **Repeat a test before trusting it.** Two runs within 1% of each other = a reliable baseline
+2. **Memory pressure wasn't our slowdown** (10,867 vs 10,759). Checking was still right: a nearly full node can
+   freeze everything (it did, minutes later)
+3. **Cold starts hurt p99** in both runs. In production, warm up new pods before sending them full traffic
 
 ---
 
