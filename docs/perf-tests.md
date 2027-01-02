@@ -8,7 +8,7 @@ All tests run **k6 inside minikube** via `./perf/run.sh <scenario> <users> <dura
 |---|---|---|---|---|---|---|---|---|---|---|
 | 1 | Cache hits | 3 | 5 | 20 | 10,867 | 0.34 ms | 1.35 ms | 54.3 ms | ~100% | CPU limit (517 throttles) + SerialGC pauses |
 | 1a | Cache hits, re-run (7 GB) | 3 | 5 | 20 | 10,759 | 0.34 ms | 1.34 ms | 52.7 ms | 93–100% | Same as 1: memory was not the cause |
-| 1b | Cache hits, fewer users | 3 | 5 | 5 | | | | | | |
+| 1b | Cache hits, fewer users | 3 | 5 | 5 | 14,028 | 0.20 ms | 0.32 ms | 0.64 ms | 82–85% | Not saturated: less throttling & GC → more throughput |
 | 2 | DB reads | 3 | 5 | 20 | | | | | | |
 | 3 | DB reads, pool = 1 | 3 | 1 | 20 | | | | | | |
 | 4 | Writes | 3 | 5 | 20 | | | | | | |
@@ -119,13 +119,16 @@ All tests run **k6 inside minikube** via `./perf/run.sh <scenario> <users> <dura
 **Where to look:** three lines. Green p50, yellow p95, blue p99
 
 **What we saw**
-- p50 ≈ **0.5 ms** and p95 ≈ **1 ms**, flat the whole time
+- p50 ≈ **0.5 ms** and p95 ≈ **1 ms**, flat the whole time. ⚠️ These two are **not real** (see the
+  "histogram trap" in experiment 1b): the smallest bucket is 1 ms, so anything faster shows up as 0.5 / 0.95 / 0.99 ms.
+  Trust k6 for sub-millisecond numbers
 - p99 starts at **57 ms** and drops to **~1 ms** by the end
 
 **What it means**
 - The start is the worst because the pods had **just restarted**: a cold JVM (the JIT compiler is still optimising),
   a growing heap (more GC), and the ramp-up burst all at once
-- This is **server-side** time (inside Spring). k6's numbers also include the network and k6 itself, so they're a bit higher
+- This is **server-side** time (inside Spring). k6 measures from outside (network + app), so for slow requests k6 is
+  a bit higher. For fast ones, the Grafana number is rounded up by the bucket trap
 - **Lesson:** always **warm up** before measuring, or the first minute lies to you
 
 ---
@@ -313,7 +316,7 @@ Same shape as experiment 1: ramp → **14.2K plateau** → ramp-down. Only `GET 
 
 ### 📊 Latency p50 / p95 / p99
 ![Latency 1a](images/perf/01a-latency.png)
-p50 ~0.5 ms, p95 ~1 ms. **p99 again starts high (53.6 ms) and falls to ~1 ms.** The pods were freshly started,
+p50 ~0.5 ms, p95 ~1 ms (bucket artifacts, see 1b). **p99 again starts high (53.6 ms) and falls to ~1 ms.** The pods were freshly started,
 so this is the **cold-JVM warm-up** again. Two runs showing the same pattern means it's real, not bad luck.
 
 ### 📊 Tomcat threads
@@ -360,16 +363,116 @@ Live **28 → 38–43**, runnable up to 13, **blocked 0**. Same picture as exper
 ## 1b. Cache hits with 5 users
 **Question:** do 4× fewer users give 4× less throughput?
 
-**Command:** `./perf/run.sh cache-hits 5 1m`
+**Command:** `./perf/run.sh cache-hits 5 1m` · **Run on:** 2027-01-02, 15:05–15:07, 7 GB cluster
 
-### Screenshots
-_coming_
+### ⚡ Side by side with 20 users (1a)
+| | 20 users (1a) | **5 users (1b)** |
+|---|---|---|
+| req/s (k6 avg) | 10,759 | **14,028** 😮 |
+| Grafana peak | 14.2K | **16.1K** |
+| p50 (k6) | 0.34 ms | **0.20 ms** |
+| p95 (k6) | 1.34 ms | **0.32 ms** |
+| p99 (k6) | 52.7 ms | **0.64 ms** (82× better) |
+| max | 576 ms | 387 ms |
+| Peak CPU | 93–100% | **82–85%** |
+| New throttles | +433 of 1,011 windows (43%) | **+200 of 1,033 (19%)** |
+| Throttled time (summed over CPUs) | +48.4 s | **+2.3 s** (21× less) |
+| GC pause per second | n/a (~90 ms/s in exp 1) | **~48 ms/s** |
+| Per pod | ~4.7K | **~5.4K** |
 
-### Results
-_coming_
+**Prediction check:** you'd expect ¼ of the users to give ¼ of the throughput (~2.7K/s).
+Instead it went **up by 30%**, and p99 became **82× better**. 🤯
 
-### What it means
-_coming_
+---
+
+### 🖥️ k6 summary
+![k6 1b](images/perf/01b-k6.png)
+1,201,291 requests · **14,028/s** · 0% failed · p50 **204 µs**, p95 **322 µs**, p99 **640 µs**, max 387 ms.
+
+### 🖥️ CPU throttling counters (before → after)
+![cpu.stat before](images/perf/01b-cpu-stat-before.png)
+![cpu.stat after](images/perf/01b-cpu-stat-after.png)
+
+| Counter | Before | After | Change |
+|---|---|---|---|
+| `nr_periods` | 8,653 | 9,686 | +1,033 |
+| `nr_throttled` | 483 | 683 | **+200** |
+| `throttled_usec` | 48.8 s | 51.0 s | **+2.3 s** |
+
+**What it means:** still throttled in 1 of 5 windows, but the freezes are **tiny**. With only ~2 requests per pod
+in flight, the quota runs out **right at the end** of a window, so the pause is a few ms instead of tens of ms.
+Compare 1a: 48 s of freezing; now 2 s.
+
+### 📊 Requests per second (by URL, status)
+![RPS by URL 1b](images/perf/01b-rps-by-url.png)
+Plateau at **~16K req/s**, higher than the 14.2K with 20 users.
+
+### 📊 Latency p50 / p95 / p99: ⚠️ the histogram trap
+![Latency 1b](images/perf/01b-latency.png)
+
+Grafana shows p50 **502 µs**, p95 **954 µs**, p99 **994 µs**, three perfectly flat lines. But k6 says
+**204 / 322 / 640 µs**. Who is right? **k6.**
+
+**Why Grafana is wrong here**
+- Prometheus stores latency as a **histogram**: counters for buckets like "≤ 1 ms", "≤ 1.05 ms", "≤ 1.4 ms" …
+- We checked the real buckets: the **smallest is ≤ 1 ms** (Micrometer's default minimum)
+- When **every** request is under 1 ms, they all land in that single bucket, and Grafana can only assume they're
+  spread evenly from 0 to 1 ms → p50 = 0.5 ms, p95 = 0.95 ms, p99 = 0.99 ms, **whatever the real values are**
+- 🪣 Like a weighing scale that only shows "under 1 kg": a 200 g and a 600 g packet both read "under 1 kg"
+
+**Fix (for later):** `management.metrics.distribution.minimum-expected-value.http.server.requests=50us` adds
+smaller buckets.
+
+**Lesson:** a dashboard is only as precise as its buckets. If the numbers look suspiciously round, check the buckets.
+
+### 📊 Tomcat threads
+![Tomcat 1b](images/perf/01b-tomcat-threads.png)
+Busy **3–4** max per pod. Hired stays 18–21 (kept from the earlier 20-user runs). 5 users = ~2 busy threads per pod.
+
+### 📊 CPU usage
+![CPU 1b](images/perf/01b-cpu.png)
+**82–85%**, below the 100% line for the first time, and yet **more** throughput than at 100%.
+The CPU is doing more useful work and less waiting, switching and cleaning.
+
+### 📊 Hikari: time to get a connection
+![Hikari wait 1b](images/perf/01b-hikari-wait.png)
+Only the k6 `setup()` INSERTs at the start (avg held 3.3 ms on one pod, much faster than the 77 ms on the cold pod in
+1a: the JVM is warm now). Flat lines are the 2-minute "max" window, then 0.
+
+### 📊 Hikari connections
+![Hikari connections 1b](images/perf/01b-hikari-connections.png)
+Idle 5, active 0, pending 0. No DB work ✅
+
+### 📊 JVM heap memory
+![Heap 1b](images/perf/01b-heap.png)
+A clear **sawtooth** during the test (used 56–122 MiB), and committed ~125–133 MiB. Healthy: GC cleans it each time.
+
+### 📊 JVM threads
+![JVM threads 1b](images/perf/01b-jvm-threads.png)
+Live 38–44, runnable 8–10, **blocked 0**. Same as before; fewer users barely change the thread count.
+
+### 📊 GC pause time per second
+![GC 1b](images/perf/01b-gc.png)
+**~48–50 ms per second** (about 5% of the time), versus **~90 ms/s** with 20 users in experiment 1, while doing
+**more** requests. With fewer requests in flight, fewer objects are still alive when GC runs, so each young-generation
+cleanup has less to copy.
+
+### 📊 Requests per second by pod
+![RPS by pod 1b](images/perf/01b-rps-by-pod.png)
+**5.36K / 5.52K / 5.35K.** Even balance, and ~700 more per pod than with 20 users.
+
+### 🧠 What 1b teaches
+1. **More users ≠ more throughput.** Past saturation, extra users only add **queueing** and **overhead**
+2. **The overhead is real and measurable:** with 20 users we lost throughput to
+   - 🧊 **throttling freezes** (48 s vs 2 s): more threads burn the quota faster, then everything waits
+   - 🧹 **GC work** (~90 vs ~48 ms/s): more in-flight requests = more live objects to copy
+   - 🔄 **context switching** between many runnable threads on few cores
+3. **Latency collapses when you stop overloading:** p99 52.7 ms → 0.64 ms
+4. **Little's Law checks out:** 5 users ÷ 14,028/s ≈ **0.36 ms** per round trip (k6 avg 0.28 ms + its own time)
+5. **Check your measuring tool:** Grafana's sub-millisecond percentiles were bucket artifacts
+
+🍳 **Kitchen version:** 20 customers crowding 4 burners don't get more dosas. The cooks bump into each other, the gas
+runs out early (throttling), and the cleaner has more plates to wash (GC). 5 customers get **more** dosas, **faster**.
 
 ---
 
