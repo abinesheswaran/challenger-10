@@ -65,7 +65,7 @@ Docker · minikube · k6
 
 ## Quick start (Kubernetes)
 ```bash
-minikube start --driver=docker
+minikube start --driver=docker --cpus=4 --memory=7g   # 5g is too small once Tempo/Loki/Alloy run
 minikube addons enable metrics-server
 kubectl apply -f infra/k8s/00-namespace.yaml
 kubectl -n c10 create secret generic auth-keys \
