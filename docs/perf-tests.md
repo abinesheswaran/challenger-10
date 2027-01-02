@@ -12,7 +12,7 @@ All tests run **k6 inside minikube** via `./perf/run.sh <scenario> <users> <dura
 | 3 | DB reads, pool = 1 | 3 | 1 | 20 | 5,671 | 0.88 ms | 4.61 ms | 63.4 ms | 85–87% | Pool queue: PENDING up to 10, avg wait 1.9 ms |
 | 4 | Writes | 3 | 5 | 20 | 5,996 | 0.95 ms | 3.94 ms | 65.9 ms | 90–100% | App CPU again; COMMIT holds connections ~3× longer (pool hit 5/5) |
 | 5 | Cache hits, 1 pod | 1 | 5 | 20 | 5,482 | 0.50 ms | 31.7 ms | 50.0 ms | 100% flat | One 1-CPU pod: 52% throttled, GC ~100 ms/s, queue before Tomcat |
-| 6 | HPA autoscaling | 1 → 4 | 5 | 20 | | | | | | |
+| 6 | HPA autoscaling | 1 → 4 | 5 | 20 | 7,167 | 0.41 ms | 3.83 ms | 68.5 ms | 100% per new pod | Slow scale-up (~3 min), cold pods drag all users, 4th pod adds nothing |
 | 7 | 💥 Meltdown (not re-run) | 4 | 5 | 20 | 632 | 2.5 ms | 72 ms | 94 ms | n/a | Node overload from a log flood |
 
 ## 🪟 Setup used for every test
@@ -985,18 +985,132 @@ own clock (Spring's timer) never sees them.
 ## 6. Autoscaling (HPA)
 **Question:** how fast does Kubernetes add pods, and what do users feel meanwhile?
 
-**Setup:** `kubectl apply -f infra/k8s/60-hpa.yaml` (wait until REPLICAS = 1)
+**Command:**
+```
+kubectl apply -f infra/k8s/60-hpa.yaml            # min 1, max 4, target 80% CPU
+kubectl -n c10 get hpa url-shortener -w           # window C
+kubectl -n c10 get pods -l app=url-shortener -w   # window D
+./perf/run.sh cache-hits 20 3m                    # window B, no warm-up on purpose
+```
+**Run on:** 2027-01-02, 16:18–16:22, 7 GB cluster, starting from 1 warm pod (`…5cj6g`)
 
-**Command:** `./perf/run.sh cache-hits 20 3m` · Window D: `kubectl -n c10 get hpa url-shortener -w`
+### ⚡ Summary
+| req/s (k6 avg) | Grafana peak | p50 | p95 | p99 | max | Errors | Pods |
+|---|---|---|---|---|---|---|---|
+| 7,167 | 11.3K (with 3 pods) | 0.41 ms | 3.83 ms | 68.5 ms | **704 ms** | 0% | 1 → 4 |
 
-### Screenshots
-_coming_
+**Timeline** (load starts ~16:18:00)
+| Time | Pods serving | What happened |
+|---|---|---|
+| +0 s | 1 | One pod takes all 20 users → 5.7K req/s, CPU 100% |
+| ~+45 s | 2 | HPA sees **126%** → adds pod #2 (`n6b8l`) |
+| ~+2 min | 3 | HPA sees **201%** → adds pod #3 (`x5m9h`) |
+| ~+3 min | 4 | HPA sees **218%** → adds pod #4 (`jp4ln`), ~45 s before k6 ends |
 
-### Results
-_coming_
+**Prediction check**
+1. How long until 4 pods serve? **~3 minutes.** HPA added **one pod at a time**, about once a minute
+2. Reach 10.8K? ✅ Peak **11.3K with 3 pods**. But 4 pods did **not** beat 3 (~10K)
+3. p99 while cold pods join? 📈 **Spikes to 55–88 ms at each join**, and max **704 ms**
 
-### What it means
-_coming_
+---
+
+### 🖥️ Window C: HPA watch
+![HPA watch](images/perf/06-hpa-watch.png)
+
+**Where to look**
+- **TARGETS** `cpu: 126%/80%`: average CPU of the pods **as a % of their request** (250m), not of the 1-CPU limit
+  - 80% target = **200m** per pod. One pod at full speed (1000m) = **400%**. That's why HPA kept asking for more
+- **REPLICAS** 1 → 2 → 3 → 4, one step each ~60 s (15 s after a new reading)
+- **Why one at a time?** The math says `ceil(2 × 201 / 80) = 6` → capped at 4, yet it only added 1. HPA is
+  careful with **pods that just started**: their CPU isn't trusted yet, so it counts them as using little. Each new
+  pod "waters down" the average for a while
+- Metrics arrive every ~15–60 s from metrics-server, so HPA always reacts **late**
+
+### 🖥️ Window D: pods watch
+![Pods watch](images/perf/06-pods-watch.png)
+- Each new pod: `Pending` → `ContainerCreating` → `Running 0/1` → **`Running 1/1` after 7–17 s**
+- `1/1` means the **readiness probe** passed, and only then does the Service send it traffic
+- 7–17 s is fast because the image is already on the node (`imagePullPolicy: Never`). In a real cluster, pulling
+  the image adds more time
+
+### 🖥️ k6 summary
+![k6 exp 6](images/perf/06-k6.png)
+- **1,469,677 requests, 7,167/s** over 3 min 25 s, 0% failed
+- p50 **406 µs**, p95 **3.83 ms**, p99 **68.5 ms**, **max 704 ms** 😬. That max is a request that hit a
+  **cold** pod
+- Average 7.2K is far below the 11K peak, because **most of the test ran with 1–2 pods**
+
+### 📊 Requests per second (by URL, status) ⭐
+![RPS by URL exp 6](images/perf/06-rps-by-url.png)
+**A zig-zag, not a staircase!**
+- Peaks: 5.7K (1 pod) → 10.2K (2 pods) → **11.3K** (3 pods) → 10K (4 pods)
+- **Dips every time a pod joins:** 2.1K at 16:19:00, 4.7K at 16:20:00, 4.4K at 16:21:15
+- Adding a pod makes things **worse for ~30 s** before it gets better. Why? See Tomcat and CPU 👇
+
+### 📊 Tomcat threads ⭐ the proof
+![Tomcat exp 6](images/perf/06-tomcat-threads.png)
+- Look at the legend: new pods `n6b8l` and `x5m9h` show **busy 21**, and `jp4ln` **busy 18**
+- There are only **20 users**. So right after joining, **almost every user was stuck on the new pod at once**
+- The new pod is **cold** (JIT not compiled yet, caches empty), so each request there takes ms instead of µs
+- k6 users **wait for their answer** before sending the next one, so the slow pod drags everyone down, while the
+  warm pods sit idle
+
+### 📊 CPU usage
+![CPU exp 6](images/perf/06-cpu.png)
+- Each new pod jumps to **~100%** as it starts (Spring startup + JIT compiling)
+- At the same time the warm pod **drops** (e.g. `5cj6g` to 15% at 16:18:45). It has nothing to do, because the users
+  are stuck on the cold pod
+- Also, JVM startup steals CPU from the **shared 4 minikube cores**
+
+### 📊 Latency p50 / p95 / p99 (server side)
+![Latency exp 6](images/perf/06-latency.png)
+- p99 **peaks at 88 ms, 55 ms and 83 ms**, once per join. p95 spikes to **26 ms** at the first join
+- Between joins p99 falls back to 5–30 ms, and p50 stays ~0.2–0.3 ms the whole time
+
+### 📊 Hikari: time to get a connection
+![Hikari wait exp 6](images/perf/06-hikari-wait.png)
+- Only the `setup()` INSERTs on the old pod (max 277 µs). The new pods never used the DB ✅
+
+### 📊 Hikari connections
+![Hikari connections exp 6](images/perf/06-hikari-connections.png)
+- Each new pod opens its **5 idle connections at startup**: 4 pods × 5 = **20 connections** to Postgres
+- 💡 With autoscaling, **max pods × pool size** must stay below Postgres `max_connections` (default 100)
+
+### 📊 JVM heap memory
+![Heap exp 6](images/perf/06-heap.png)
+- A new line appears for each pod as it joins. Used 40–120 MiB, committed 103–130 MiB. All healthy
+
+### 📊 JVM threads
+![JVM threads exp 6](images/perf/06-jvm-threads.png)
+- Live 43–49 per pod, **blocked 0**. New pods add their own set of ~43 threads
+
+### 📊 GC pause time per second
+![GC exp 6](images/perf/06-gc.png)
+- The first pod alone: **85 ms/s** (like exp 5). As pods join, each one's GC drops to **35–65 ms/s**, then ~10–35
+- Spreading the load spreads the garbage
+
+### 📊 Requests per second by pod ⭐
+![RPS by pod exp 6](images/perf/06-rps-by-pod.png)
+- `5cj6g` alone: **5.68K**
+- 2 pods: **~5.1K each**, almost perfect doubling
+- 3 pods: **~3.5–3.9K each** (11K total)
+- 4 pods: **~2.5K each** (10K total). The 4th pod added **nothing**
+- Per-pod throughput **falls** as pods are added: they share minikube's **4 CPUs** with k6, Redis and each other
+
+### 🧠 What experiment 6 teaches
+1. **Autoscaling is slow.** ~3 min from 1 to 4 pods: metrics delay + 1 pod per step + readiness. Scale **before**
+   the rush if you can (e.g. a higher `minReplicas`)
+2. **Adding a pod first makes things worse.** A cold JVM is slow, and with closed-loop users a slow pod drags
+   everyone down. Fixes: JVM warm-up, a readiness probe that waits for warm-up, slow-start load balancing
+3. **HPA % is relative to the request, not the limit.** Request 250m + target 80% = scale at 200m
+4. **Scaling stops helping when the node is full:** 2 pods ≈ 2×, 3 pods ≈ 2.2×, 4 pods ≈ 1.8×. Four pods can't
+   get 4 CPUs on a 4-CPU node that also runs k6
+5. **Every new pod brings its pool:** max pods × pool size = DB connections (20 here)
+6. **Watch the max, not just p99:** 704 ms hit someone who landed on a just-born pod
+
+🍳 **Kitchen version:** the manager sees a long queue and calls in a new cook. It takes him a while to arrive, and on
+his first day he's slow. Customers get sent to his counter and wait while the experienced cooks stand idle. After a
+few minutes he's up to speed. But there are only 4 burners, so a 4th cook doesn't make more dosas.
 
 ---
 
@@ -1013,3 +1127,18 @@ thousands of log lines/sec → Alloy → Loki, plus 4 app pods
 
 **Lesson:** logs are load too. A cascading failure starts in one place (logging) and ends somewhere
 unrelated (DNS → database connection). Keep logs at WARN under load, and watch the node, not just the app.
+
+---
+
+## 🏁 What all the experiments teach together
+| Lesson | Seen in |
+|---|---|
+| Our bottleneck was almost always the **app's 1-CPU limit** (throttling + GC), not Postgres or Redis | 1, 2, 4, 5 |
+| **More users ≠ more throughput.** Past saturation you only add queueing | 1 vs 1b |
+| A cache miss costs ~1.6× a hit. A write ~1.1× a miss, but holds the DB connection ~3× longer | 1, 2, 4 |
+| Size the pool with **Little's Law + headroom**. Watch Hikari PENDING and avg wait | 2, 3, 4 |
+| **Client latency ≠ server latency.** Queues before Tomcat are invisible to Spring | 2, 5 |
+| 3 pods ≠ 3× throughput when they **share a node** | 5, 6 |
+| Autoscaling is **slow**, and cold pods hurt first | 6 |
+| Logs are load too. Overload spreads in surprising ways | 7 |
+| Check the **measuring tools**: histogram buckets, k6 metric cardinality, `kubectl top` averages | 1b, 5 |
