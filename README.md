@@ -47,19 +47,22 @@ Docker · minikube · k6
 ---
 
 ## 🧪 Load tests we ran (k6 inside minikube, 3 app pods unless noted)
-| # | Experiment | Users | req/s | p50 | p99 | What we learned |
-|---|---|---|---|---|---|---|
-| 1 | Cache hits (Redis) | 20 | 15,260 | 0.31 ms | 32 ms | CPU hit the 1-core limit → throttling makes p99 ≫ p50 |
-| 1b | Cache hits | 5 | 16,661 | 0.18 ms | 0.55 ms | Same throughput with fewer users → **saturation**; extra users only queue (Little's Law) |
-| 2 | DB reads (404, SELECT) | 20 | 10,136 | 0.40 ms | 48 ms | Indexed Postgres lookups are fast; 3–5 of 5 Hikari connections busy |
-| 2x | DB reads **before the k6 fix** | 20 | 147–323 | 0.3 ms | 10–94 ms, max 15 s | **k6 was the bottleneck** (200K unique URL metrics). Always check the load generator |
-| 3 | DB reads, Hikari pool = 1 | 20 | n/a | n/a | n/a | Up to 16 threads pending, 20 Tomcat threads busy *waiting*, max wait 103 ms |
-| 4 | Writes (POST, INSERT) | 20 | 4,666 | 1.06 ms | 79 ms | Tracing showed the cost is the **commit to disk**, not JWT (55 µs) |
-| 5 | Cache hits, **1 pod** | 20 | 6,018 | 0.47 ms | 78 ms | 3 pods ≈ 2.5× of 1 pod (shared node, k6 on the same machine) |
-| 6 | **HPA** 1 → 4 pods, 3 min | 20 | 6,760 | 0.45 ms | 62 ms, max 70 s | ~90 s to get all 4 pods serving → autoscaling is the fire brigade, not the extinguisher |
-| 7 | 💥 k6 with INFO logs | 20 | 632 | 2.5 ms | 94 ms, max 2 min | Log flood overloaded the node → DNS down → pods crash-looped (cascading failure) |
+Re-run on 2027-01-02 on a 4 CPU / 7 GB minikube. Full write-up with every Grafana panel, and how to reproduce it:
+**[docs/perf-tests.md](docs/perf-tests.md)**
 
-📸 *Screenshots: `docs/images/`*
+| # | Experiment | Users | req/s | p50 | p95 | p99 | What we learned |
+|---|---|---|---|---|---|---|---|
+| 1 | Cache hits (Redis) | 20 | 10,759 | 0.34 ms | 1.34 ms | 52.7 ms | 1-CPU limit → throttling + GC pauses make p99 ≫ p50 |
+| 1b | Cache hits | 5 | 14,028 | 0.20 ms | 0.32 ms | 0.64 ms | Fewer users → **more** throughput: past saturation, users only queue |
+| 2 | DB reads (404, SELECT) | 20 | 6,874 | 0.64 ms | 3.1 ms | 69.3 ms | A miss costs ~1.6× the CPU of a hit; pool fine (pending 0) |
+| 3 | DB reads, Hikari pool = 1 | 20 | 5,671 | 0.88 ms | 4.61 ms | 63.4 ms | Pool queue: up to 10 pending, avg wait 20 µs → 1.9 ms |
+| 4 | Writes (POST, INSERT) | 20 | 5,996 | 0.95 ms | 3.94 ms | 65.9 ms | COMMIT holds a connection ~3× longer; auth-server idle (JWT checked locally) |
+| 5 | Cache hits, **1 pod** | 20 | 5,482 | 0.50 ms | 31.7 ms | 50.0 ms | 3 pods ≈ 2× of 1 pod (shared 4-CPU node); queue before Tomcat is invisible to Spring |
+| 6 | **HPA** 1 → 4 pods, 3 min | 20 | 7,167 | 0.41 ms | 3.83 ms | 68.5 ms | ~3 min to reach 4 pods; cold pods drag all users; 4th pod adds nothing |
+| 7 | 💥 k6 with INFO logs (not re-run) | 20 | 632 | 2.5 ms | 72 ms | 94 ms | Log flood overloaded the node → DNS down → pods crash-looped |
+
+> 🐞 Earlier, one DB-reads run gave only 147–323 req/s. **k6 itself was the bottleneck** (200K unique URL metrics).
+> Fixed with a `name` tag in the script. Always check the load generator.
 
 ---
 
@@ -67,6 +70,7 @@ Docker · minikube · k6
 ```bash
 minikube start --driver=docker --cpus=4 --memory=7g   # 5g is too small once Tempo/Loki/Alloy run
 minikube addons enable metrics-server
+./auth-server/keys/generate-keys.sh                     # creates private.pem / public.pem (git-ignored)
 kubectl apply -f infra/k8s/00-namespace.yaml
 kubectl -n c10 create secret generic auth-keys \
   --from-file=auth-server/keys/private.pem --from-file=auth-server/keys/public.pem
@@ -77,7 +81,7 @@ kubectl -n c10 create configmap grafana-dashboards --from-file=infra/grafana/das
 (cd auth-server   && ./mvnw -q package -DskipTests) && docker build -t auth-server:dev auth-server
 minikube image load --overwrite=true url-shortener:dev
 minikube image load --overwrite=true auth-server:dev
-kubectl apply -f infra/k8s/
+kubectl apply -f infra/k8s/                              # includes the HPA (60-hpa.yaml)
 
 ./infra/k8s/port-forward.sh        # keep this terminal open
 ```

@@ -3,7 +3,7 @@
 All tests run **k6 inside minikube** via `./perf/run.sh <scenario> <users> <duration>`.
 3 app pods, 1 CPU limit each, Hikari pool 5, logs at WARN, unless a section says otherwise.
 
-## 📊 Comparison (fill in as we go)
+## 📊 Comparison
 | # | Experiment | Pods | Pool | Users | req/s | p50 | p95 | p99 | Peak app CPU | Bottleneck |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 1 | Cache hits | 3 | 5 | 20 | 10,759 | 0.34 ms | 1.34 ms | 52.7 ms | 93–100% | CPU limit (433 throttles) + SerialGC pauses |
@@ -15,19 +15,106 @@ All tests run **k6 inside minikube** via `./perf/run.sh <scenario> <users> <dura
 | 6 | HPA autoscaling | 1 → 4 | 5 | 20 | 7,167 | 0.41 ms | 3.83 ms | 68.5 ms | 100% per new pod | Slow scale-up (~3 min), cold pods drag all users, 4th pod adds nothing |
 | 7 | 💥 Meltdown (not re-run) | 4 | 5 | 20 | 632 | 2.5 ms | 72 ms | 94 ms | n/a | Node overload from a log flood |
 
-## 🪟 Setup used for every test
-| Window | Command | Shows |
-|---|---|---|
-| A | `./infra/k8s/port-forward.sh` | Doors to Grafana / Prometheus |
-| B | `./perf/run.sh ...` | k6 summary |
-| C | `while true; do clear; kubectl -n c10 top pods; sleep 2; done` | Live CPU / memory per pod |
-| D | `kubectl -n c10 exec deploy/url-shortener -- cat /sys/fs/cgroup/cpu.stat` | CPU throttling counters (before / after) |
-| Browser | http://localhost:3001/d/url-shortener | All panels |
-
 ## 📖 How to read the numbers
 - **req/s** = throughput (dosas per second)
 - **p50 / p95 / p99** = line up 100 requests by duration: #50 is normal, #99 is the unlucky one
 - **nr_throttled** = how many 100 ms windows the pod used up its CPU quota and had to pause
+
+---
+
+## 🔁 Reproduce these tests on your laptop
+Everything runs **inside minikube**, so the load is capped and your laptop stays safe. k6 also runs as a pod, so you
+don't need to install it.
+
+### 1️⃣ What you need
+| Tool | Version we used | Check |
+|---|---|---|
+| Docker Desktop | allow **≥ 5 CPUs / 8 GB** in Settings → Resources | `docker info \| grep -E "CPUs\|Memory"` |
+| minikube | any recent | `minikube version` |
+| kubectl | any recent | `kubectl version --client` |
+| Java | 21 (the Maven wrapper `./mvnw` is in the repo) | `java -version` |
+| openssl | for the JWT signing keys | `openssl version` |
+
+### 2️⃣ One-time setup (~10 min)
+```bash
+git clone https://github.com/abinesheswaran/challenger-10.git && cd challenger-10
+
+minikube start --driver=docker --cpus=4 --memory=7g       # 5g is too small with Tempo/Loki/Alloy
+minikube addons enable metrics-server                     # needed for kubectl top + HPA
+
+./auth-server/keys/generate-keys.sh                       # private.pem / public.pem (git-ignored)
+kubectl apply -f infra/k8s/00-namespace.yaml
+kubectl -n c10 create secret generic auth-keys \
+  --from-file=auth-server/keys/private.pem --from-file=auth-server/keys/public.pem
+kubectl -n c10 create configmap grafana-dashboards --from-file=infra/grafana/dashboards/
+
+(cd url-shortener && ./mvnw -q package -DskipTests) && docker build -t url-shortener:dev url-shortener
+(cd auth-server   && ./mvnw -q package -DskipTests) && docker build -t auth-server:dev auth-server
+minikube image load --overwrite=true url-shortener:dev
+minikube image load --overwrite=true auth-server:dev
+
+kubectl apply -f infra/k8s/
+kubectl -n c10 delete -f infra/k8s/60-hpa.yaml            # HPA off for experiments 1–5 (we want a fixed 3 pods)
+kubectl -n c10 get pods -w                                # wait until everything is Running 1/1 (Ctrl+C)
+```
+
+### 3️⃣ Open 4 terminals + Grafana
+| Window | Command | Keep open? |
+|---|---|---|
+| A | `./infra/k8s/port-forward.sh` | ✅ yes, closing it closes the "doors" (the app keeps running) |
+| B | the k6 command of the experiment | runs ~1.5 min |
+| C | `while true; do clear; kubectl -n c10 top pods; sleep 2; done` | ✅ |
+| D | `kubectl -n c10 exec deploy/url-shortener -- cat /sys/fs/cgroup/cpu.stat` | run before **and** after the test |
+| Browser | http://localhost:3001/d/url-shortener (no login needed) | set time range to "Last 15 minutes" |
+
+Quick check that the app works: `curl -i http://localhost:8090/actuator/health` → `{"status":"UP"}`.
+
+### 4️⃣ The recipe for each experiment
+Always do the same 5 steps, so runs are comparable:
+1. **Setup** (table below) and wait for `rollout status`
+2. **Warm-up** (no screenshots): the same scenario with `5 20s`. New pods are cold JVMs and would spoil p99
+3. **Window D** `cpu.stat` (before)
+4. **Window B** the test. Take the Window C screenshot ~30 s in
+5. **Window D** `cpu.stat` (after), then screenshot the Grafana panels and the k6 summary
+
+| # | Setup | Warm-up | Test | Reset afterwards |
+|---|---|---|---|---|
+| 1 | (default: 3 pods, pool 5) | `./perf/run.sh cache-hits 5 20s` | `./perf/run.sh cache-hits 20 1m` | nothing |
+| 1b | same | already warm | `./perf/run.sh cache-hits 5 1m` | nothing |
+| 2 | same | `./perf/run.sh db-reads 5 20s` | `./perf/run.sh db-reads 20 1m` | nothing |
+| 3 | `kubectl -n c10 set env deploy/url-shortener SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=1` | `./perf/run.sh db-reads 5 20s` | `./perf/run.sh db-reads 20 1m` | `kubectl apply -f infra/k8s/40-url-shortener.yaml` |
+| 4 | (pool back to 5) | `./perf/run.sh writes 5 20s` | `./perf/run.sh writes 20 1m` | nothing |
+| 5 | `kubectl -n c10 scale deploy/url-shortener --replicas=1` | `./perf/run.sh cache-hits 5 20s` | `./perf/run.sh cache-hits 20 1m` | keep 1 pod for exp 6 |
+| 6 | `kubectl apply -f infra/k8s/60-hpa.yaml`, wait until `kubectl -n c10 get hpa` shows a % (not `<unknown>`) | **none**, cold pods are the point | `./perf/run.sh cache-hits 20 3m` + C: `kubectl -n c10 get hpa url-shortener -w` + D: `kubectl -n c10 get pods -l app=url-shortener -w` | HPA scales back to 1 by itself (~1–2 min) |
+
+After any `set env`, `apply` or `scale`, wait with `kubectl -n c10 rollout status deploy/url-shortener`.
+Scenarios in `perf/k6/url-shortener.js`: `cache-hits` (GET a known code → 302), `db-reads` (GET an unknown code →
+404), `writes` (POST /shorten with a JWT), `mixed`.
+
+### 5️⃣ Safety rules 🔒
+- **App logs must stay at WARN** during load tests. INFO logs once took the whole cluster down (experiment 7). Check:
+  `kubectl -n c10 get deploy url-shortener -o yaml | grep -A1 LOGGING_LEVEL`
+- `run.sh` refuses more than **50 users**, and k6 **aborts by itself** if more than 10% of requests fail
+- **Stop a test:** `kubectl -n c10 delete job k6`
+- **Watch the laptop:** `docker stats minikube --no-stream`. If memory is near the limit, stop and fix it first
+- **Your numbers will differ** (CPU model, Docker settings). Compare **ratios** (1 pod vs 3, pool 1 vs 5), not
+  absolute req/s
+
+### 6️⃣ If something goes wrong
+| Symptom | Fix |
+|---|---|
+| `kubectl`: connection refused / TLS handshake timeout | `minikube status` → `minikube start`. Still stuck? `docker stats minikube` (out of memory?) |
+| Pods `CrashLoopBackOff` with `UnknownHostException` | the node was overloaded (DNS died). Wait, check `kubectl -n kube-system get pods`, then `kubectl -n c10 rollout restart deploy/url-shortener` |
+| `ErrImageNeverPull` | the image isn't in minikube: run `minikube image load` again |
+| Grafana shows no data | is window A still running? Is the time range right? |
+| `kubectl top`: metrics not available | `minikube addons enable metrics-server`, wait 1 min |
+| k6 summary not shown | `kubectl -n c10 logs job/k6` (kept 10 min after the test) |
+
+### 7️⃣ Clean up
+```bash
+minikube stop        # pause everything, keeps data (start again with: minikube start)
+minikube delete      # remove the cluster completely (frees ~7 GB)
+```
 
 ---
 
